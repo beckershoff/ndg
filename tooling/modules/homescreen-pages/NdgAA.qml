@@ -64,7 +64,14 @@ Item {
             if (pg.hub) pg.hub.tap("core.settings-apply")
         })
     }
-    property bool wlRunning: hub && hub.d && hub.d.RUNNING ? ("," + hub.d.RUNNING + ",").indexOf(",android-auto.wireless-start,") >= 0 : false
+    // AA is "running/starting" if the runner is tracking a tapped start OR -- the case autostart hits -- the wireless
+    // bring-up is writing live progress to /tmp/.ndg_aa_status. Autostart launches wireless-start.sh detached (not via a
+    // tap), so it never shows in hub.d.RUNNING; without this the page said "Off" during the whole 1-4 min bring-up, so it
+    // looked like autostart had not worked. A bring-up status line is a stage marker (S0..S9, waiting/receiver/AP-ENABLED)
+    // and not a terminal STOP/REFUSED/"session ended".
+    property bool aaStarting: pg.aaRaw !== "" && !pg.aaFail && !/^session ended/.test(pg.aaRaw) && !pg.phoneOn
+                              && (/^S[0-9]/.test(pg.aaRaw) || /waiting|receiver librar|AppProjection|AP-ENABLED|listening|bridge|ListenSPP|HOLDING/.test(pg.aaRaw))
+    property bool wlRunning: (hub && hub.d && hub.d.RUNNING ? ("," + hub.d.RUNNING + ",").indexOf(",android-auto.wireless-start,") >= 0 : false) || pg.aaStarting
     property bool phoneOn: aaStatus.indexOf("PHONE CONNECTED") >= 0 || aaStatus.indexOf("PHONE_TCP_CONNECTED") >= 0
     function chip(c) { return c ? "#2E7D3E" : "#2B2D33" }
 
