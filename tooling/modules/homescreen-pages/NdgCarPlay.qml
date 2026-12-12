@@ -5,7 +5,7 @@ import QtQuick 2.3
 Item {
     id: pg
     property var hub: null
-    property var set: ({ CP_WIRELESS_AUTO: 0, PROJ_AP_CH: 149, AA_AP_HIDDEN: 0 })
+    property var set: ({ CP_WIRELESS_AUTO: 0 })
     property string statusText: ""
     property string pidText: ""
     property string pending: ""
@@ -22,12 +22,10 @@ Item {
             if (t === "" || pg.pending !== "") return
             var s = {}, l = t.split("\n")
             for (var i = 0; i < l.length; i++) {
-                var m = l[i].match(/^((CP|PROJ|AA_AP)_[A-Z_]+)=(\d+)/)
-                if (m) s[m[1]] = Number(m[3])
+                var m = l[i].match(/^(CP_[A-Z_]+)=(\d+)/)
+                if (m) s[m[1]] = Number(m[2])
             }
             if (s.CP_WIRELESS_AUTO === undefined) s.CP_WIRELESS_AUTO = 0
-            if (s.PROJ_AP_CH === undefined) s.PROJ_AP_CH = 149
-            if (s.AA_AP_HIDDEN === undefined) s.AA_AP_HIDDEN = 0
             pg.set = s
         })
         readFile("/tmp/.ndg_carplay_status", function(t) { pg.statusText = t.replace(/\s+$/, "") })
@@ -43,7 +41,6 @@ Item {
             if (pg.hub) pg.hub.tap("core.settings-apply")
         })
     }
-    function chip(on) { return on ? "#2E7D3E" : "#2B2D33" }
 
     Text { x: 0; y: 0; text: "CarPlay"; color: "#F4F5F6"; font.family: "HKMC_FONT_B"; font.pixelSize: 34 }
     Text { x: 150; y: 12; text: "wireless · factory receiver · runtime changes revert on reboot"; color: "#A3A8AE"; font.family: "HKMC_FONT_R"; font.pixelSize: 19 }
@@ -72,18 +69,15 @@ Item {
 
     NdgCard {
         x: pg.width / 2 + 6; y: 52; width: pg.width / 2 - 6; height: 330
-        title: "Shared hotspot"; note: "Android Auto and CarPlay use the same SSID, key and channel"
-        help: "The per-stick WPA2 passphrase is generated once and shared by Android Auto and CarPlay. The AP is created only while at least one projection owns it. Channel changes apply the next time a projection starts. Optional ndg-projection.conf on the stick can set SSID, CHANNEL, HIDDEN and NAME."
-        Text { x: 0; y: 0; width: parent.width; color: "#E6E8EA"; font.family: "HKMC_FONT_R"; font.pixelSize: 20; text: "5 GHz channel · next start" }
-        Grid { x: 0; y: 42; columns: 4; spacing: 8
-            Repeater { model: [36, 40, 44, 48, 149, 153, 157, 161]
-                Rectangle { width: Math.min(115, (parent.parent.width - 30) / 4); height: 44; radius: 12; color: pg.chip(pg.set.PROJ_AP_CH === modelData); border.color: pg.set.PROJ_AP_CH === modelData ? "#4CAF62" : "#43464D"
-                    Text { anchors.centerIn: parent; text: "CH " + modelData; color: "#F4F5F6"; font.family: "HKMC_FONT_R"; font.pixelSize: 18 }
-                    MouseArea { anchors.fill: parent; onClicked: pg.pick("PROJ_AP_CH", modelData) } } } }
-        Text { x: 0; y: 158; width: parent.width - 100; color: "#E6E8EA"; font.family: "HKMC_FONT_R"; font.pixelSize: 20; text: "Hide the shared hotspot name" }
-        NdgToggle { x: parent.width - 78; y: 150; on: pg.set.AA_AP_HIDDEN === 1; onToggled: pg.pick("AA_AP_HIDDEN", on ? 0 : 1) }
-        Text { x: 0; y: 198; width: parent.width; height: 84; wrapMode: Text.WordWrap; color: "#8A8F96"; font.family: "HKMC_FONT_R"; font.pixelSize: 16
-               text: "Visible is recommended. Both wireless projections stop using the head unit’s normal Wi-Fi connection while the shared hotspot is active. The phone receives the current hotspot credentials over Bluetooth." }
+        title: "Shared hotspot"; note: "same SSID, key and channel as Android Auto"
+        help: "Wireless CarPlay and wireless Android Auto share ONE 5 GHz hotspot (InsterAA): one per-stick WPA2 key, one channel, one name. The hotspot runs only while a projection is using it. The settings for it (channel, hide-name) are on the Wireless projection page, because they are common to both."
+        Text { x: 0; y: 6; width: parent.width - 20; wrapMode: Text.WordWrap; color: "#A3A8AE"; font.family: "HKMC_FONT_R"; font.pixelSize: 18
+               text: "Android Auto and CarPlay use the same hotspot. The shared settings (5 GHz channel, hide-name) live on their own page so neither menu hides them." }
+        Rectangle { x: 0; y: 92; width: 280; height: 50; radius: 25; color: openMa.pressed ? "#243042" : "#1B2430"; border.color: "#3C5574"
+            Text { anchors.centerIn: parent; text: "Wireless projection settings  ›"; color: "#CFE0F2"; font.family: "HKMC_FONT_R"; font.pixelSize: 19 }
+            MouseArea { id: openMa; anchors.fill: parent; onClicked: if (pg.hub) pg.hub.page = "NdgProjection.qml" } }
+        Text { x: 0; y: 162; width: parent.width - 10; height: 120; wrapMode: Text.WordWrap; color: "#8A8F96"; font.family: "HKMC_FONT_R"; font.pixelSize: 16
+               text: "While either wireless projection owns the hotspot, the head unit's normal Wi-Fi connection is off. The phone receives the current hotspot credentials over Bluetooth, so you never type the key." }
     }
     NdgStatusFooter { x: 0; y: pg.height - 22; msg: pg.hub ? pg.hub.status() : "" }
 }

@@ -17,8 +17,17 @@ echo $$ > "$F.pid"
 while :; do # : keeps running when the stick is pulled (a status for the hub, not a log)
   t=none
   grep -q '^ *[0-9]*: [0-9A-F]*:14A8 [0-9A-F]*:[0-9A-F]* 01 ' /proc/net/tcp 2>/dev/null && t=wireless
-  _wireless_owner=0; _wp=$(cat /tmp/.ndg_aa76.pid 2>/dev/null)
-  [ -n "$_wp" ] && tr '\0' ' ' < "/proc/$_wp/cmdline" 2>/dev/null | grep -q 'modules/android-auto/wireless.sh' && _wireless_owner=1
+  # Is a wireless session actively HELD? The 76 hold process writes its pid to aa76.pid and runs for the whole session;
+  # it exits (pid dies) on Stop / disconnect / teardown. So "held" = that pid is alive AND the phone reached the native
+  # server (NATIVE_CONNECTED_DEVICE=1 in native.log).
+  _held=0; _wp=$(cat /tmp/.ndg_aa76.pid 2>/dev/null)
+  if [ -n "$_wp" ] && [ -d "/proc/$_wp" ] && [ -f /run/ndg_aa/native.log ] \
+     && grep -q 'NATIVE_CONNECTED_DEVICE=1' /run/ndg_aa/native.log 2>/dev/null; then _held=1; fi
+  _wireless_owner=0; [ -n "$_wp" ] && [ -d "/proc/$_wp" ] && _wireless_owner=1   # the 76 holder (bring-up or hold) is alive
+  # A held wireless session is still "on" even when the :5288 socket is momentarily not in state 01 (TCP keepalive gaps,
+  # a brief re-handshake): without this a connected session flickered to "off" whenever the socket was not ESTABLISHED at
+  # the 3 s sample (the CarPlay merge dropped the old deviceType fallback and relied on the live socket alone).
+  [ "$t" = none ] && [ "$_held" = 1 ] && t=wireless
   # The TCP socket is the authoritative wireless-session signal. AppProjection's last logged
   # deviceType=1 is not enough: it can remain in the log after a phone disconnects.
   # deviceType=0 still identifies an active wired receiver session while the helper is loaded.
@@ -33,6 +42,8 @@ while :; do # : keeps running when the stick is pulled (a status for the hub, no
     [ "$wn" -ge 3 ] && t=wired
   else wn=0; fi
   now=$(date +%s)
+  # Diagnostic (only on change): why this state was chosen, so a session.log pins any "shows off while on" report.
+  [ "$t" != "$prev" ] && echo "$(date '+%H:%M:%S' 2>/dev/null) session=$t (socket01=$(grep -q '^ *[0-9]*: [0-9A-F]*:14A8 [0-9A-F]*:[0-9A-F]* 01 ' /proc/net/tcp 2>/dev/null && echo 1 || echo 0) held=${_held:-0} owner76=${_wireless_owner:-0} dt=${_dt:-none})" >> /tmp/.ndg_aa_session.log 2>/dev/null
   [ "$t" != "$prev" ] && { since=$now; prev=$t; last=0; }
   [ $((now - last)) -ge 30 ] && { echo "$t $since $now" > "$F.new" && mv -f "$F.new" "$F"; last=$now; }
   sleep 3

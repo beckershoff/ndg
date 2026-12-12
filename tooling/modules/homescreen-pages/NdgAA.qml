@@ -101,13 +101,16 @@ Item {
         // workarounds (the maintainer night): OFF by default, TBD whether needed at all
         Repeater {
             model: [ { k: "AA_NOTICE_SKIP", t: "Skip the first-use notice", n: "experimental; only if Android Auto doesn't open by itself" },
-                     { k: "AA_AUTO_OPEN", t: "Bring Android Auto to the front on connect", n: "experimental; only if Android Auto doesn't open by itself" },
-                     { k: "AA_AP_HIDDEN", t: "Hide the hotspot name", n: "untested; not recommended" } ]
-            Item { visible: !(pg.noWifi && modelData.k === "AA_AP_HIDDEN"); x: 0; y: (pg.noWifi ? 84 : 180) + index * 48; width: parent.width; height: 44
+                     { k: "AA_AUTO_OPEN", t: "Bring Android Auto to the front on connect", n: "experimental; only if Android Auto doesn't open by itself" } ]
+            Item { x: 0; y: (pg.noWifi ? 84 : 180) + index * 48; width: parent.width; height: 44
                 Column { y: 0; width: parent.width - 100; spacing: 0
                     Text { width: parent.width; elide: Text.ElideRight; color: "#E6E8EA"; font.family: "HKMC_FONT_R"; font.pixelSize: 20; text: modelData.t }
                     Text { width: parent.width; elide: Text.ElideRight; color: "#B08A4A"; font.family: "HKMC_FONT_R"; font.pixelSize: 14; text: modelData.n } }
                 NdgToggle { x: parent.width - 86; y: 0; on: (pg.set[modelData.k] || 0) === 1; onToggled: pg.pick(modelData.k, on ? 0 : 1) } } }
+        // the shared hotspot settings (channel, hide-name) now live on their own page (common to AA + CarPlay)
+        Rectangle { visible: !pg.noWifi; x: 0; y: 278; width: 280; height: 44; radius: 22; color: aaProjMa.pressed ? "#243042" : "#1B2430"; border.color: "#3C5574"
+            Text { anchors.centerIn: parent; text: "Wireless projection settings  ›"; color: "#CFE0F2"; font.family: "HKMC_FONT_R"; font.pixelSize: 18 }
+            MouseArea { id: aaProjMa; anchors.fill: parent; onClicked: if (pg.hub) pg.hub.page = "NdgProjection.qml" } }
     }
 
     // ---------------- display size ----------------
