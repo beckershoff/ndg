@@ -268,9 +268,16 @@ into `/tmp/.ndg_hu_15/23/e7`, and `CANService nav-follow` notices AppNavi's no-r
 (unreliable), and it still lets AppNavi's frame flash on the cluster for one interval before we correct it — a visible
 blip. The Round-4 keep-alive (`AA_TBT_REFRESH_S`) shortens the window but does not remove the race.
 
+**On-car evidence (new):** [`APPNAVI-CAPTURE-193001.md`](APPNAVI-CAPTURE-193001.md) is the first capture of AppNavi's
+own cluster frames from a real drive. It shows AppNavi emitting its compass/no-route frame `0x115 08 00 00 .. 00 00 00 f0`
+**mid-route** (at t=315/330/334, in between the NEAR-turn frames at 50/40 m), confirming the interruption is the factory
+nav's own doing. The same capture validates our arrow tables (near `0x0d`, far `0x42/46/47`), the metre distance
+encoding, and the `0x1E7` remaining-time mode (byte 6 `0x0a`) our follower already sends.
+
 **The proper fix (not yet done):** patch AppNavi so it does **not** emit the no-route `0x115 08`/`0x1E7` interruption
-while a route is underway (ours or its own). Candidate approach, to be RE'd on the 260128 AppNavi (same binaries as
-MurzzZ):
+while a route is underway (ours or its own). The exact frame to suppress is now known from the capture: `0x115` type
+`08` (`08 00 00 .. 00 00 00 f0`) emitted while AppNavi has an active route. Candidate approach, to be RE'd on the 260128
+AppNavi (same binaries as MurzzZ):
 - Find where AppNavi decides to send the "no route / clear" cluster frame — likely in
   `FrameCluster::ClusterUpdate` / `NaviDrivingAssistManager::sendClusterTurnData_Linux` (the senders decoded in
   `CLUSTER-MESSAGES.md` / `CLUSTER-IDS-APPNAVI.md`), gated on AppNavi's own "has active route" state.
