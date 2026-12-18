@@ -5,6 +5,8 @@ Columns = the fields ndg_nsound reads from /tmp/.ndg_fast.json, decoded exactly 
   t_ms  spd(km/h, can1 0x4F1)  tq(Nm, can1 0x201 B3B4 s16 x0.1)  mkw(kW, can1 0x524 B6B7 s16 /64)
   rgl(can1 0x202 B2>>4)  ap(raw, can1 0x200 B4)  brk(0/1, can1 0x394 B6 bit 7)  lon(m/s2, can1 0x220 ESP12)
   prnd(can1 0x490 B2>>4: 1 P, 2 R, 0 D, 3 N; theory)
+3D-High (Ioniq 5 / E-GMP; detected from can1 0x1AB + 0x036): spd 0x1AB, tq = mkw = drive kW (0x253 + 0x2D8, as
+ndg_canrx's fast feed falls back to on 3D-High), ap 0x036 B5 x120/254, brk 0x066 B3 bit5, prnd 0x036 B4, rgl -1.
 Usage: trace_from_canlog.py <can_all.log[.gz]> [t0_s] [t1_s] > trace.tsv     (t = seconds since the recording start)
 Feed it to: ndg_nsound render trace.tsv out.wav [profile]
 """
@@ -19,6 +21,8 @@ def main():
     op = gzip.open if path.endswith(".gz") else open
     st = {"spd": 0.0, "tq": 0.0, "mkw": 0.0, "rgl": -1, "ap": 0, "brk": 0, "lon": 0.0, "prnd": -1}
     nxt = None
+    egmp = False; mg = [0, 0]
+    def s10(v): return v - 0x400 if v > 0x1ff else v
     out = sys.stdout
     out.write("# t_ms\tspd\ttq\tmkw\trgl\tap\tbrk\tlon\tprnd\n")
     with op(path, "rt", errors="replace") as f:
@@ -33,7 +37,18 @@ def main():
             if t > t1: break
             u = 0
             for k, x in enumerate(b[:8]): u |= x << (8 * k)
-            if cid == 0x4F1: st["spd"] = ((u >> 8) & 0x1ff) * 0.5
+            if cid in (0x1AB, 0x036) and not egmp: egmp = True; st["rgl"] = -1; st["tq"] = st["mkw"] = 0.0
+            if egmp:
+                if cid == 0x1AB and len(b) >= 8: st["spd"] = (b[6] + ((b[7] & 3) << 2)) * 0.5
+                elif cid in (0x253, 0x2D8) and len(b) >= 7:
+                    v = b[5] + (b[6] & 3) * 256
+                    if v != 0x1ff: mg[cid == 0x2D8] = s10(v); st["tq"] = st["mkw"] = float(mg[0] + mg[1])
+                elif cid == 0x036 and len(b) >= 6:
+                    st["ap"] = b[5] * 120 // 254; g = b[4]
+                    if g == 0 or 5 <= g <= 7: st["prnd"] = {0: 1, 5: 0, 6: 3, 7: 2}[g]
+                elif cid == 0x066 and len(b) >= 4: st["brk"] = (b[3] >> 5) & 1
+                elif cid == 0x220: st["lon"] = ((u >> 13) & 0x7ff) * 0.01 - 10.23
+            elif cid == 0x4F1: st["spd"] = ((u >> 8) & 0x1ff) * 0.5
             elif cid == 0x201 and len(b) >= 5: st["tq"] = s16(b[3] | (b[4] << 8)) * 0.1
             elif cid == 0x524 and len(b) >= 8: st["mkw"] = s16(b[6] | (b[7] << 8)) / 64.0
             elif cid == 0x202 and len(b) >= 3: st["rgl"] = b[2] >> 4

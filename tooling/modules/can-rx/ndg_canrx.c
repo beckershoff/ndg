@@ -304,8 +304,10 @@ static void decode(int ifi, uint32_t id, int eff, const uint8_t *d, int len){
     put(REGEN_LVL, v, "can1:202"); return;                              /* (15 is published as-is; drive-controls README) */
   /* N Sound inputs (fast feed only; features/drive-controls/README.md): accelerator raw (0 foot off .. ~127 seen at full
      load, Low-Med) and TCS13 DriverBraking (opendbc, Med). break, not return: anything that handled these IDs before still does. */
-  case 0x200: if (len >= 5){ F.ap = B(4); F.ok_ap = 1; } break;
-  case 0x394: if (len >= 7){ F.brk = (B(6) >> 7) & 1; F.ok_brk = 1; } break;
+  /* Inster only: on 3D-High (Ioniq 5) 0x200 is another message, seen 3x a drive with unrelated bytes (25/41/88) that then
+     stuck as "pedal 21 %" for the rest of the session (20261218); 3D-High has its own pedal/brake below (0x036 / 0x066). */
+  case 0x200: if (fam != 2 && len >= 5){ F.ap = B(4); F.ok_ap = 1; } break;
+  case 0x394: if (fam != 2 && len >= 7){ F.brk = (B(6) >> 7) & 1; F.ok_brk = 1; } break;
   /* gear selector (THEORY from the drive: B2 high nibble 1 = P, 2 = R, 0 = D every time the car moved; N not
      caught, 3 by the pattern). Fast feed only, for N Sound's gear reaction. */
   case 0x490: if (len >= 3){ F.prnd = B(2) >> 4; F.ok_prnd = 1; } break;
@@ -498,6 +500,14 @@ static void decode(int ifi, uint32_t id, int eff, const uint8_t *d, int len){
     if (fam == 2 && len >= 5) { unsigned g = B(4);
       if (g == 0 || (g >= 5 && g <= 7)) { put(GEAR, g, "3DH:036");
         F.prnd = g == 0 ? 1 : g == 5 ? 0 : g == 6 ? 3 : 2; F.ok_prnd = 1; } }   /* N Sound prnd: 0 D, 1 P, 2 R, 3 N */
+    /* B5 = accelerator pedal 0..254 (Ioniq 5 drive 20261218: 0 whenever coasting/regen, rises with drive power up to 254,
+       leads the power by ~0.2 s, r=0.71). Fast feed in the Inster's raw scale (0x200 B4, ~120 = full) for N Sound. */
+    if (fam == 2 && len >= 6) { F.ap = (int)(B(5) * 120 / 254); F.ok_ap = 1; }
+    return;
+  case 0x066:                                                /* 3D-High brake: B3 bit5 = pedal pressed (0x20/0x00), B5 = how hard.
+                                                                On change only, with an explicit release frame (drive 20261218:
+                                                                1 in 95 % of hard decelerations, 2 % of coasting, 0 % on the pedal) */
+    if (fam == 2 && len >= 4) { F.brk = (B(3) >> 5) & 1; F.ok_brk = 1; }
     return;
   case 0x1AB:                                                /* CLU_DisSpdVal - ONLY in 3DHigh (2D 0x1AB = VCU flags) */
     if (fam == 2) {                                          /* vendor-exact: byte6 + ((byte7&3)<<2), x0.5 */
