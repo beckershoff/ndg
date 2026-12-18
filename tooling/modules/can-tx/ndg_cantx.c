@@ -862,7 +862,12 @@ static int phone_disp(const aanav_t *n, unsigned long *whole, unsigned *unit, un
 /* own rounding (no phone display): MurzzZ s7, km with one decimal ABOVE 900 m, metres up to and including 900 m */
 static void own_disp(unsigned long meters, unsigned long *whole, unsigned *unit, unsigned *tenth){
   if (meters > 900){ *unit=1; *whole=meters/1000; *tenth=(unsigned)((meters%1000)/100); if (*whole>999){ *whole=999; *tenth=9; } }
-  else { *unit=0; *whole=meters; *tenth=0; } }
+  else { *unit=0; *whole = meters<300 ? (meters+5)/10*10 : (meters+25)/50*50; *tenth=0; } }   /* metres in Maps' steps (on-car 20261218: 10 m below 300, 50 m from 300) */
+/* 3D-High windshield HUD distance (0x63E bytes 2-3, metres only - the frame has no unit). Factory nav (captures 064143,
+   20261213-214131): metres in display steps, and NO 0x63E at all while the turn is >= 1 km (0x4CC carries the km; 0x63E
+   starts at 900 m). On-car 20261218: sending raw metres >= 1000 made the HUD drop the distance text (arrow only), and
+   raw metres (e.g. 739) looked odd. So: the metres the cluster shows (Maps' own rounded value), and >= 1 km -> -1. */
+static long hud_metres(unsigned long whole, unsigned unit){ return (!unit && whole<1000) ? (long)whole : -1; }
 static void follow_frames(const arrow_t *a, int near, unsigned long held_m, unsigned long whole, unsigned unit, unsigned tenth, uint8_t f115[8], uint8_t f123[8]){
   memset(f115,0,8); memset(f123,0,8);
   f115[0]= near ? a->tn : a->tf; f115[3]=a->dir;
@@ -1073,10 +1078,15 @@ static int nav_follow(int for_s){
         if (!r) r=tx(ID_BAR,f123,"nav-follow bar",1);
         if (!r){ memcpy(l115,f115,8); memcpy(l123,f123,8); t115=cyc; w115=wall_ms(); showing=1; sent=1; snprintf(g_state,sizeof g_state,"following: %.80s",w); } }
       if (showing && setting_int("AA_TBT_HUD",0)){   /* 3D-High windshield HUD (opt-in): turn distance 0x63E (tx() refuses it on non-3D cars) */
-        uint8_t fh[8];
-        if (arrow_up && sm.have){ unsigned long m=(unsigned long)sm.h; fh[0]=0x00; fh[1]=0x82; fh[2]=(uint8_t)(m&0xFF); fh[3]=(uint8_t)((m>>8)&0xFF); fh[4]=0x34; fh[5]=0x00; fh[6]=0x14; fh[7]=0x00; }
+        /* AA_TBT_HUD_FAR (turn >= 1 km): 0 = as the factory nav, send no 0x63E (default); 1 = send the HUD clear;
+           2 = raw metres (the 20261218 behaviour: arrow only, no text) */
+        uint8_t fh[8]; int hsend=1; long hm = (arrow_up && sm.have && sm.dvalid) ? hud_metres(sm.dw,sm.du) : -2;
+        if (hm==-1){ int far_mode=setting_int("AA_TBT_HUD_FAR",0);
+          if (far_mode==2) hm=(long)(sm.h<65000?sm.h:65000); else if (far_mode==1) hm=-2; else hsend=0; }
+        if (hm>=0){ unsigned long m=(unsigned long)hm; fh[0]=0x00; fh[1]=0x82; fh[2]=(uint8_t)(m&0xFF); fh[3]=(uint8_t)((m>>8)&0xFF); fh[4]=0x34; fh[5]=0x00; fh[6]=0x14; fh[7]=0x00; }
         else memcpy(fh,HUD_CLEAR,8);
-        if (memcmp(fh,lhud,8) || cyc-thud>=1000){ if (!tx(ID_HUDDIST,fh,"HUD turn distance (0x63E)",1)){ memcpy(lhud,fh,8); thud=cyc; } } }
+        if (hsend && (memcmp(fh,lhud,8) || cyc-thud>=1000)){ if (!tx(ID_HUDDIST,fh,"HUD turn distance (0x63E)",1)){ memcpy(lhud,fh,8); thud=cyc; } }
+        else if (!hsend) memset(lhud,0,8); }   /* back under 1 km: the first metres frame goes out at once */
       if (showing && n.dest_m>=0 && (n.eta_hh>=0 || n.eta_s>=0)){
         int hh=n.eta_hh, mm=n.eta_mm;
         if (hh<0){ time_t t=(time_t)(wall_ms()/1000+n.eta_s); struct tm tm; localtime_r(&t,&tm); hh=tm.tm_hour; mm=tm.tm_min; }
