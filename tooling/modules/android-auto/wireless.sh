@@ -252,7 +252,7 @@ BSSID=$(tr 'A-F' 'a-f' < /sys/class/net/$W0/address 2>/dev/null)
 mkdir -p /tmp/.ndg_ap_ctrl; cat > /tmp/.ndg_ap_wpa.conf <<EOF
 ctrl_interface=/tmp/.ndg_ap_ctrl
 ap_scan=2
-max_num_sta=2
+max_num_sta=4
 network={
 	ssid="$PJ_SSID"
 	mode=2
