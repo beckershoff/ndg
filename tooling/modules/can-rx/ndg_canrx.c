@@ -476,10 +476,12 @@ static void decode(int ifi, uint32_t id, int eff, const uint8_t *d, int len){
     put(DATCW, ((B(5)&0x3f)*16 + (B(4)>>4))*20, "3DH:092"); return;
   case 0x382: case 0xE038201: put(BATW, B(7)*40, "3DH:382"); return;          /* DATC_BattCompPwrCnsmptn_W */
   case 0x25D: case 0x9425A03: put(HEATW, B(2)*100, "3DH:25D");               /* xEV_BatHeatPwrMonCon_W */
-    /* THEORY (never seen on a car): EV_BatteryConditioning = d5>>6 (AppNavi Gen3High handler + Fidel10 read the
-     * same bits). 2 = conditioning mode on -> PCST 2 like the Inster's "armed". */
-    if (len >= 6){ unsigned m = B(5)>>6; put(PCST, m == 2 ? 2 : 0, "3DH:25D"); } return;
-  case 0x2AD: if (len >= 2) put(PCIND, (B(1)>>4)&3, "3DH:2AD"); return;      /* THEORY: EVBattCondIndSta d1 b4-5 (Fidel10: 0x15 active) */
+    /* PCST on 3D-High = from the heater power, NOT d5>>6: on the Ioniq 5 d5>>6 is 2 the whole time, heater on or off
+     * (recordings 20261217-053950: factory-nav preconditioning, heater ~4 kW; 20261218-144150: heater 0 W all drive,
+     * d5>>6 = 2 in both), so the hub said "Heating" permanently. Heater > 0 W -> 2 (heating); else the cluster's
+     * conditioning indicator (0x2AD, 1 during that factory run) -> 1 (armed); else 0. */
+    put(PCST, B(2) > 0 ? 2 : (ok(PCIND) && fv[PCIND] == 1 ? 1 : 0), "3DH:25D"); return;
+  case 0x2AD: if (len >= 2) put(PCIND, (B(1)>>4)&3, "3DH:2AD"); return;      /* EVBattCondIndSta d1 b4-5: 1 during the on-car factory preconditioning (053950), 0 otherwise */
   case 0x2FC: case 0xBC2FA02: if (B(7) <= 200) put(SOC, B(7)*0.5, "3DH:2FC"); return;  /* xEV_SocDis */
   case 0x2B7: case 0xAC2B502: put(DTE, (B(1)&7)*256 + B(0), "3DH:2B7"); return;      /* VCU_DteBaseVal */
   case 0x316: case 0xC431501: put(DTEC, (B(4)&0x3f)*16 + (B(3)>>4), "3DH:316"); return; /* CLU_EVDTEDisp */

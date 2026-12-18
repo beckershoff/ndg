@@ -50,6 +50,8 @@ Item {
     // ---- battery (CAN decoder) ----
     function cv(K) { return (hub && hub.cOk && hub.cOk(K)) ? Number(hub.c[K]) : NaN }
     property real pcst: cv("PCST")
+    // heater power: the Inster key BT_HEATER, else the 3D-High (Ioniq 5) key HEATW (0x25D) - as the Battery page does
+    property real heatW: { var h = cv("BT_HEATER"); return isNaN(h) ? cv("HEATW") : h }
     property string carState: isNaN(pcst) ? "--" : (pcst === 2 ? "Heating" : (pcst === 1 ? "Armed" : "Idle"))
     property color carColor: pcst === 2 ? "#F0A04A" : (pcst === 1 ? "#5BD17A" : "#C9CDD2")
     function f0(v, u) { return isNaN(v) ? "--" : Math.round(v) + u }
@@ -139,8 +141,8 @@ Item {
             NdgRow { label: "Coolant in / out"; vsize: 20; value: pg.f0(pg.cv("COOL_T1"), "") + " / " + pg.f0(pg.cv("COOL_T2"), " °C") }
             NdgRow { label: "Charge"; vsize: 20; value: isNaN(pg.cv("SOC")) ? "--" : pg.cv("SOC").toFixed(0) + " %" } }
         Column { x: bc.cw2 + 24; y: 0; width: bc.cw2; spacing: 0
-            NdgRow { label: "Battery heater"; vsize: 22; value: isNaN(pg.cv("BT_HEATER")) ? "--" : (pg.cv("BT_HEATER") > 0 ? (pg.cv("BT_HEATER") / 1000).toFixed(1) + " kW" : "off")
-                     valueColor: pg.cv("BT_HEATER") > 0 ? "#F0A04A" : "#F0F1F2" }
+            NdgRow { label: "Battery heater"; vsize: 22; value: isNaN(pg.heatW) ? "--" : (pg.heatW > 0 ? (pg.heatW / 1000).toFixed(1) + " kW" : "off")
+                     valueColor: pg.heatW > 0 ? "#F0A04A" : "#F0F1F2" }
             NdgRow { label: "Battery chiller"; vsize: 20; value: isNaN(pg.cv("BT_CHILLW")) ? (pg.cv("BT_CHILLER") === 1 ? "on" : "--") : (pg.cv("BT_CHILLW") > 0 ? (pg.cv("BT_CHILLW") / 1000).toFixed(1) + " kW" : "off") }
             NdgRow { label: "Coolant pump"; vsize: 20; value: isNaN(pg.cv("COOL_ACT")) ? "--" : (pg.cv("COOL_ACT") > 0 ? "running" : "off") }
             NdgRow { label: "Outside"; vsize: 20; value: pg.f0(pg.cv("AMB"), " °C") } }
