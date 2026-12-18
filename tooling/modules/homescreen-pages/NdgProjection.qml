@@ -15,7 +15,7 @@ Item {
     property real cw: width - 14         // a full-width card (the moved navigation-priority card sizes its chips from it)
     property string pending: ""
     property bool noWifi: !!(hub && hub.sup && hub.sup.wifi === 0)
-    property bool dev: !!(hub && hub.debug)          // developer tools on = show the low-level card
+    property bool dev: !!(hub && hub.dbgOn)          // developer tools (DEBUG_TOOLS=1) on = show the low-level card
     property var addio: ({})             // /tmp/.ndg_addio.json (android-auto/_addio.sh): addioCable installed / running / ...
     property bool addioArm: false        // Remove pressed once: the second press within 6 s runs it
 
@@ -126,7 +126,7 @@ Item {
             // ---- SSH on the hotspot: developer tools, always last ----
             // >>> mod:ssh
             NdgCard {
-                visible: pg.dev && !pg.noWifi; width: parent.width; height: 150
+                visible: pg.dev && !pg.noWifi; width: parent.width; height: 170
                 title: "Advanced (developer)"; note: "low-level · leave off unless you know why"
                 help: "Developer-only options for the shared hotspot. SSH-on-hotspot runs a key-only dropbear on 10.10.0.1:22 while the hotspot is up (key from <stick>/ndg-private.conf), reachable only from the hotspot subnet and torn down with the AP. Off by default."
                 Text { x: 0; y: 44; width: parent.width - 100; wrapMode: Text.WordWrap; color: "#E6E8EA"; font.family: "HKMC_FONT_R"; font.pixelSize: 20; text: "SSH on the hotspot (10.10.0.1:22, key-only)" }

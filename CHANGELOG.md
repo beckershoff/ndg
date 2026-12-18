@@ -7,6 +7,14 @@ hub's Info page and in `session.log`: the tag, plus the commits since it and the
 
 ## Unreleased (since v2026.12.18)
 
+### Details
+
+#### Fixed
+
+- **SSH on the projection hotspot** can be switched on again. Its switch never saved (the setting had no allowed
+  values for the hub), and the Projection settings card stayed hidden when Show CAN ids was off. With Developer tools
+  on, the switch is on the Android Auto page again as well as on Projection settings › Advanced.
+
 ## v2026.12.18 (18 December 2026)
 
 ### Highlights
