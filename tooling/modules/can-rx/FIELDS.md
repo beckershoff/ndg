@@ -199,3 +199,31 @@ fresh, else 0x57D) · `rkw` regen kW (−motor when negative) · `ckw` charging 
 0 none / 1 AC / 2 DC · `clw` climate W (A/C + PTC, selected source) · `hw` heater W · `ldw` 12 V system (LDC) W.
 Charging = standing still, pack power < −0.5 kW and (a charge session is on, or CHG = 1); DC = `CHGQ` (0x56A
 CF_Bms_FstCha) or > 12 kW. Tested in `test_canrx.sh` (load, regen, heater, the real AC charge = ct 1, a synthetic DC = ct 2).
+
+## Ioniq 5 (3D-High) coverage — 2026-12-18
+
+Checked by replaying the 20261218 Ioniq 5 drive (recording `20261218-144150`) and against the public E-GMP maps
+(Fidel10 `docs/05-sensors.md`; [Sterlingarcher2525/ioniq5-can](https://github.com/Sterlingarcher2525/ioniq5-can) DBC;
+[dragz/egmpdbc](https://github.com/dragz/egmpdbc)).
+
+| Key | Source | Evidence |
+|---|---|---|
+| KW, LDCW, ACW, PTCW, DATCW, BATW, HEATW, SOC, DTE, DTEC, SPD, ODO, CHG, RTIME(Q), TSOC(Q) | vendor 3DH decoder | AppHomeScreen `onCAN_data_received3DHigh` (CAN-DECODE.md) |
+| GEAR / N Sound prnd | 0x036 B4 | drive 20261217 |
+| N Sound accelerator | 0x036 B5 (0..254) | 0 coasting, leads power 0.2 s, r=0.71 |
+| N Sound brake | 0x066 B3 bit5 | 95 % of hard decelerations, 0 % on the pedal |
+| PCST / PCIND | 0x25D B2 heater W, 0x2AD | factory precond run 20261217-053950 |
+| WFL WFR WRL WRR | 0x0A2 4 x LE16 & 0x3FFF / 32 km/h | r=0.9997 each vs CLU speed (cluster +4.4 %); wheel order assumed |
+| BT_MIN / BT_MAX | 0x2FC B2 / B3 (degC) | B2 = Fidel10; B3 >= B2 always, rose 10 -> 15 C in 4 min of heating while B2 held |
+| BMSSOC | 0x237 (B1 \| B2<<8) / 512 | Fidel10 `xEV_SocVal`; r=0.999 vs display SoC |
+
+**Not on the head unit's bus (Fidel10, and no candidate in the recording):** pack voltage / current / kW (BATT_V/A/KW),
+cell voltages (CV_MIN/MAX), 12 V voltage. Pages should hide these on 3D-High.
+
+**On the bus but not yet mapped (needs a short targeted test):**
+- DRIVE_MODE: 0x227 B5 & 7 (Sterlingarcher DBC `DRIVE_MODE` 42|3). The drive sat at 2, with one 1 -> 3 -> 2 change; which
+  number is Eco / Normal / Sport needs one press-through of the drive-mode button while recording.
+- REGEN_LVL (paddles): no clean candidate yet (cruise control hid the coasting data); click through every paddle level at
+  a steady speed, without cruise.
+- AMB (outside temperature): many slow candidates; needs the value the cluster showed during a recording.
+- Coolant temps / pump (COOL_*), BT_INLET/OUTLET, chiller: not found yet.

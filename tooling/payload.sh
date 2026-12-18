@@ -99,7 +99,9 @@ stamp(){ echo "@ $(cut -d' ' -f1 /proc/uptime 2>/dev/null) $*" >>"$L"; }
 if [ "${NDG_RT:-0}" = 1 ]; then stamp "payload continues from RAM ($CODE)"
 else
 stamp "payload start (launcher: ${NDG_LAUNCHER:-sinon?})"   # SCOURGE/usb2root set NDG_LAUNCHER; SINON does not (full detection later, line ~332)
-( while :; do sleep 5; sync 2>/dev/null; done ) & SYNCPID=$!   # flush USB every 5s so a pulled stick loses <=5s of output
+# flush USB every 5s so a pulled stick loses <=5s of output. `sync -f <file>` flushes only the stick's filesystem (a bare
+# `sync` also flushed the head unit's own eMMC every 5 s - I/O the apps had to wait behind); plain sync if -f is unsupported.
+( while :; do sleep 5; sync -f "$OUT" 2>/dev/null || sync 2>/dev/null; done ) & SYNCPID=$!
 # a new plug: the stick is back (logging on again); where modules find the stick and how to tell it is still there
 rm -f /tmp/.ndg_nousb; echo "$HERE" > /tmp/.ndg_stick_dir; echo "$STICK_MNT" > /tmp/.ndg_stick_mnt
 fi

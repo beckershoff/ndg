@@ -484,7 +484,20 @@ static void decode(int ifi, uint32_t id, int eff, const uint8_t *d, int len){
      * conditioning indicator (0x2AD, 1 during that factory run) -> 1 (armed); else 0. */
     put(PCST, B(2) > 0 ? 2 : (ok(PCIND) && fv[PCIND] == 1 ? 1 : 0), "3DH:25D"); return;
   case 0x2AD: if (len >= 2) put(PCIND, (B(1)>>4)&3, "3DH:2AD"); return;      /* EVBattCondIndSta d1 b4-5: 1 during the on-car factory preconditioning (053950), 0 otherwise */
-  case 0x2FC: case 0xBC2FA02: if (B(7) <= 200) put(SOC, B(7)*0.5, "3DH:2FC"); return;  /* xEV_SocDis */
+  case 0x2FC: case 0xBC2FA02: if (B(7) <= 200) put(SOC, B(7)*0.5, "3DH:2FC");     /* xEV_SocDis */
+    if (len >= 4) { put(BT_MIN, (int8_t)B(2), "3DH:2FC"); put(BT_MAX, (int8_t)B(3), "3DH:2FC"); } return;
+    /* battery module temp min / max degC. B2 = min (Fidel10 docs/05). B3 = max (ours): always >= B2, 0-1 C above it on the
+       20261218 drive (9/10 -> 11/12 C in 50 min), and during the factory-nav battery heating (20261217-053950, heater 4 kW)
+       B3 rose 10 -> 15 C in 4 min while B2 held at 10 - the modules by the coolant inlet warm first */
+  case 0x237:                                                /* xEV_SocVal (Fidel10 docs/05): BMS SoC, (B1 | B2<<8) / 512 % (B2 alone = 0.5 % steps);
+                                                                drive 20261218: r = 0.999 vs the display SoC 0x2FC, mean difference < 0.1 % */
+    if (fam == 2 && len >= 3 && B(2) <= 200) put(BMSSOC, (B(1) | (B(2)<<8)) / 512.0, "3DH:237");
+    return;
+  case 0x0A2:                                                /* wheel speeds, 4 x LE16 & 0x3FFF x 1/32 km/h (as the Inster's 0x130/0x386); drive
+                                                                20261218: r = 0.9997 vs CLU speed each, cluster reads +4.4 %; order FL FR RL RR assumed */
+    if (fam == 2 && len >= 8) { put(WFL, ((B(0)|(B(1)<<8))&0x3fff)*0.03125, "3DH:0A2"); put(WFR, ((B(2)|(B(3)<<8))&0x3fff)*0.03125, "3DH:0A2");
+                                put(WRL, ((B(4)|(B(5)<<8))&0x3fff)*0.03125, "3DH:0A2"); put(WRR, ((B(6)|(B(7)<<8))&0x3fff)*0.03125, "3DH:0A2"); }
+    return;
   case 0x2B7: case 0xAC2B502: put(DTE, (B(1)&7)*256 + B(0), "3DH:2B7"); return;      /* VCU_DteBaseVal */
   case 0x316: case 0xC431501: put(DTEC, (B(4)&0x3f)*16 + (B(3)>>4), "3DH:316"); return; /* CLU_EVDTEDisp */
   case 0x227: case 0x8822502: if (fam != 2) return;                          /* 2D: 0x227 = HU precond TX */

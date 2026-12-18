@@ -42,7 +42,17 @@ at(){ stat -c %X "$1" 2>/dev/null || echo 0; }
 RS=/tmp/.ndg_runs; mkdir -p "$RS"; rm -f "$RS"/*.pid "$RS"/*.rc 2>/dev/null
 spath(){ case "$1" in u_*) echo "$PAYDIR/${1#u_}";; */*|..*) echo /nonexistent;; *.*) echo "$MODDIR/${1%%.*}/${1#*.}.sh";; *) echo /nonexistent;; esac; }   # tap -> script
 is_running(){ _p=$(cat "$RS/$1.pid" 2>/dev/null); [ -n "$_p" ] && [ -d "/proc/$_p" ]; }
-for f in "$TAPDIR"/*; do [ -f "$f" ] && at "$f" > "$ST/$(basename "$f")"; done   # baseline: taps before start don't count
+# Tap state (b, speed): " <tap>=<atime> " entries in ONE shell string, refreshed by ONE `stat` of the whole tap dir per
+# loop. Was a stat + cat + basename per tap file per second (37 taps -> ~150 processes a loop; with the other $( ) calls
+# ~330 forks a second for the runner alone on a host benchmark). tapst_set NAME ATIME replaces/adds one entry.
+TAPST=" "
+tapst_set(){ _pre=${TAPST%%" $1="*}; if [ "$_pre" != "$TAPST" ]; then _rst=${TAPST#*" $1="}; _rst=${_rst#* }; TAPST="$_pre $_rst"; fi; TAPST="$TAPST$1=$2 "; }
+tapst_get(){ _tg=0; case "$TAPST" in *" $1="*) _tg=${TAPST#*" $1="}; _tg=${_tg%% *};; esac; }
+taps_stat(){ stat -c '%X %f %n' "$TAPDIR"/* 2>/dev/null; }   # atime, raw mode (8xxx = regular file), path
+while read -r _a _md _f; do case "$_md" in 8*) tapst_set "${_f##*/}" "$_a";; esac; done <<EOT
+$(taps_stat)
+EOT
+# baseline: taps before start don't count
 RUN="idle"; RUNNING=""; CJKEYS=""; HIST=""; SPDRAW=""; UPT=0; NI=0; WJX=""
 # script list for the AppHomeScreen hub (it has no folder access of its own): [{"f":tap,"t":title,"d":desc,"h":0|1,"u":0|1},...]
 # from each script's "# MENU-TITLE:" / "# MENU-DESC:" header. modules/<module>/<action>.sh = NDG's own (tap "<module>.<action>";
@@ -53,7 +63,7 @@ mk_menu(){
   for f in "$PAYDIR"/*.sh; do [ -f "$f" ] || continue
     _t=$(sed -n 's/^# MENU-TITLE: *//p' "$f" | head -1 | tr -d '"\\' | tr -d '[:cntrl:]'); _d=$(sed -n 's/^# MENU-DESC: *//p' "$f" | head -1 | tr -d '"\\' | tr -d '[:cntrl:]')
     _b=$(basename "$f" | tr -cd 'A-Za-z0-9._-'); [ -n "$_b" ] || continue
-    [ -e "$TAPDIR/u_$_b" ] || echo tap > "$TAPDIR/u_$_b" 2>/dev/null; [ -f "$ST/u_$_b" ] || at "$TAPDIR/u_$_b" > "$ST/u_$_b"
+    [ -e "$TAPDIR/u_$_b" ] || echo tap > "$TAPDIR/u_$_b" 2>/dev/null; case "$TAPST" in *" u_$_b="*) ;; *) tapst_set "u_$_b" "$(at "$TAPDIR/u_$_b")";; esac
     _m="${_m:+$_m,}{\"f\":\"u_$_b\",\"t\":\"${_t:-$_b}\",\"d\":\"$_d\",\"h\":0,\"u\":1}"
   done
   for f in "$MODDIR"/*/[a-z]*.sh; do [ -f "$f" ] || continue
@@ -78,14 +88,19 @@ mk_scan(){
 # JSON for the QML (AppSetup menu + AppHomeScreen hub). Written to a temp file then mv'd so a reader never sees a
 # half-written file. Strings are sanitised (no quotes/backslashes) so the JSON stays valid.
 js(){ printf '%s' "$1" | tr -d '"\\' | tr -d '[:cntrl:]'; }
-wj(){ printf '{"SoC":%s,"kW":%s,"HP":%s,"DTE":%s,"RUN":"%s","HIST":[%s],"SPDRAW":"%s","UPT":%s,"PAYDIR":"%s","MENU":%s%s,"CAN":%s,"CANFAM":"%s","SPD":%s,"SPDU":%s,"CLIMW":%s,"ACW":%s,"PTCW":%s,"LDCW":%s,"BATW":%s,"HEATW":%s,"AMB":%s,"ODO":%s,"GEAR":%s,"CHG":%s,"TSOC":%s,"RTIME":%s,"SRC":"%s"' \
-        "${SOC:-0}" "${KW:-0}" "${HP:-0}" "${DTE:-0}" "$(js "$RUN")" "$HIST" "$(js "$SPDRAW")" "${UPT:-0}" "$(js "$PAYDIR")" "${MENU:-[]}" "$WJX" \
-        "${CAN:-0}" "$(js "$CANFAM")" "${C_SPD:-null}" "${C_SPDU:-null}" "${C_CLIMW:-null}" "${C_ACW:-null}" "${C_PTCW:-null}" "${C_LDCW:-null}" "${C_BATW:-null}" "${C_HEATW:-null}" "${C_AMB:-null}" "${C_ODO:-null}" "${C_GEAR:-null}" "${C_CHG:-null}" "${C_TSOC:-null}" "${C_RTIME:-null}" "$(js "$SRCS")" > "$JSON.tmp" || return
+# jsv VAR VALUE: VAR = js VALUE, forking only when VALUE really holds a quote, backslash or control character
+jsv(){ _jv=$2; case "$_jv" in *[\"\\]*|*[[:cntrl:]]*) _jv=$(js "$_jv");; esac; eval "$1=\$_jv"; }
+wj(){ jsv _jRUN "$RUN"; jsv _jSPD "$SPDRAW"; jsv _jPAY "$PAYDIR"; jsv _jFAM "$CANFAM"; jsv _jSRCS "$SRCS"; jsv _jRUNNING "$RUNNING"
+  jsv _jRLOG "${RUNLOGDIR:+$RUNLOGDIR/runner.log}"; jsv _jA1 "$A_SOC"; jsv _jA2 "$A_DTE"; jsv _jA3 "$A_KW"; jsv _jA4 "$A_CLIM"; jsv _jA5 "$A_ACW"
+  jsv _jA6 "$A_PTCW"; jsv _jA7 "$A_SPD"; jsv _jA8 "$A_ODO"
+  printf '{"SoC":%s,"kW":%s,"HP":%s,"DTE":%s,"RUN":"%s","HIST":[%s],"SPDRAW":"%s","UPT":%s,"PAYDIR":"%s","MENU":%s%s,"CAN":%s,"CANFAM":"%s","SPD":%s,"SPDU":%s,"CLIMW":%s,"ACW":%s,"PTCW":%s,"LDCW":%s,"BATW":%s,"HEATW":%s,"AMB":%s,"ODO":%s,"GEAR":%s,"CHG":%s,"TSOC":%s,"RTIME":%s,"SRC":"%s"' \
+        "${SOC:-0}" "${KW:-0}" "${HP:-0}" "${DTE:-0}" "$_jRUN" "$HIST" "$_jSPD" "${UPT:-0}" "$_jPAY" "${MENU:-[]}" "$WJX" \
+        "${CAN:-0}" "$_jFAM" "${C_SPD:-null}" "${C_SPDU:-null}" "${C_CLIMW:-null}" "${C_ACW:-null}" "${C_PTCW:-null}" "${C_LDCW:-null}" "${C_BATW:-null}" "${C_HEATW:-null}" "${C_AMB:-null}" "${C_ODO:-null}" "${C_GEAR:-null}" "${C_CHG:-null}" "${C_TSOC:-null}" "${C_RTIME:-null}" "$_jSRCS" > "$JSON.tmp" || return
   # additions (new keys, appended after the unchanged ones): can1/can0 extras, the active source of each
   # value (SRCA) and the configured selection (SRCSEL, from /tmp/.ndg_src.conf). Plain printf, never awk printf.
   printf ',"CAPWH":%s,"V12SOC":%s,"BMSSOC":%s,"ACW1":%s,"PTCW1":%s,"ACW0":%s,"PTCW0":%s,"TSR":%s,"EMOT":%s,"EGEN":%s,"ECLIM":%s,"ELDC":%s,"EHEAT":%s,"SPD1":%s,"DTE1":%s,"ODO1":%s,"TSOCQ":%s,"RTIMEQ":%s,"CHGQ":%s,"RUNNING":"%s","RLOG":"%s","SRCA":{"soc":"%s","dte":"%s","kw":"%s","clim":"%s","acw":"%s","ptcw":"%s","spd":"%s","odo":"%s"},"SRCSEL":{"SOC":"%s","DTE":"%s","KW":"%s","CLIM":"%s","SPD":"%s","ODO":"%s"}}\n' \
-    "${C_CAPWH:-null}" "${C_V12SOC:-null}" "${C_BMSSOC:-null}" "${C_ACW1:-null}" "${C_PTCW1:-null}" "${C_ACW0:-null}" "${C_PTCW0:-null}" "${C_TSR:-null}" "${C_EMOT:-null}" "${C_EGEN:-null}" "${C_ECLIM:-null}" "${C_ELDC:-null}" "${C_EHEAT:-null}" "${C_SPD1:-null}" "${C_DTE1:-null}" "${C_ODO1:-null}" "${C_TSOCQ:-null}" "${C_RTIMEQ:-null}" "${C_CHGQ:-null}" "$(js "$RUNNING")" "$(js "${RUNLOGDIR:+$RUNLOGDIR/runner.log}")" \
-    "$(js "$A_SOC")" "$(js "$A_DTE")" "$(js "$A_KW")" "$(js "$A_CLIM")" "$(js "$A_ACW")" "$(js "$A_PTCW")" "$(js "$A_SPD")" "$(js "$A_ODO")" \
+    "${C_CAPWH:-null}" "${C_V12SOC:-null}" "${C_BMSSOC:-null}" "${C_ACW1:-null}" "${C_PTCW1:-null}" "${C_ACW0:-null}" "${C_PTCW0:-null}" "${C_TSR:-null}" "${C_EMOT:-null}" "${C_EGEN:-null}" "${C_ECLIM:-null}" "${C_ELDC:-null}" "${C_EHEAT:-null}" "${C_SPD1:-null}" "${C_DTE1:-null}" "${C_ODO1:-null}" "${C_TSOCQ:-null}" "${C_RTIMEQ:-null}" "${C_CHGQ:-null}" "$_jRUNNING" "$_jRLOG" \
+    "$_jA1" "$_jA2" "$_jA3" "$_jA4" "$_jA5" "$_jA6" "$_jA7" "$_jA8" \
     "$SOC_SRC" "$DTE_SRC" "$KW_SRC" "$CLIM_SRC" "$SPD_SRC" "$ODO_SRC" >> "$JSON.tmp" && mv -f "$JSON.tmp" "$JSON"; }
 # CAN (receive-only bin/ndg_canrx -> /tmp/.ndg_can.json, one line). cj KEY prints KEY's value only if "KEY_OK":1 in
 # the current snapshot $CJ, else nothing. The snapshot is dropped if the file is >5 s old (listener died/killed),
@@ -108,6 +123,9 @@ can_vars(){
   _a=$(printf '%s' "$CJ" | tr ',{}' '\n\n\n' | sed -n 's/^"\([A-Z0-9]*\)":\([-0-9.e+]*\)$/J_\1=\2/p; s/^"\([A-Z0-9]*\)_OK":\([01]\)$/O_\1=\2/p; s/^"\([A-Z0-9]*\)_SRC":"\([A-Za-z0-9:+]*\)"$/S_\1=\2/p')
   eval "$_a"; CJKEYS=$(printf '%s\n' "$_a" | sed -n 's/^O_\([A-Z0-9]*\)=.*/\1/p' | tr '\n' ' '); }
 cj(){ eval "_o=\${O_$1:-0} _v=\${J_$1:-}"; [ "$_o" = 1 ] && num "$_v"; }
+# cjv KEY / cjsv KEY: the same as $(cj KEY) / $(cjs KEY) into $R, without a subshell (~45 calls a loop)
+cjv(){ eval "_o=\${O_$1:-0} R=\${J_$1:-}"; if [ "$_o" = 1 ]; then case "$R" in ''|*[!0-9.-]*) R=0;; esac; else R=""; fi; }
+cjsv(){ eval "_o=\${O_$1:-0} R=\${S_$1:-}"; [ "$_o" = 1 ] || R=""; }
 cjs(){ eval "_o=\${O_$1:-0} _v=\${S_$1:-}"; [ "$_o" = 1 ] && printf '%s' "$_v"; }   # source tag, e.g. can1:5F5
 # RAW (pre-selection) per-bus values: ndg_canrx publishes the can1 alternates as their own keys (ACW1, PTCW1, ...);
 # the can0 originals are only visible through the selected key, so ACW0/PTCW0 are taken when the selection says can0.
@@ -150,27 +168,27 @@ while :; do
   can_snap; can_vars; read_src
   # b: the D-Bus getters (2 s timeout each) run only when CAN can't supply the value or the user selected
   # dbus, and then at most every 5th loop; otherwise the loop is CAN + file work only.
-  if { [ -z "$(cj SOC)" ] || [ "$SOC_SRC" = dbus ] || [ "$DTE_SRC" = dbus ] || [ "$KW_SRC" = dbus ]; } && [ $((NI % 5)) -eq 0 ]; then
+  cjv SOC; if { [ -z "$R" ] || [ "$SOC_SRC" = dbus ] || [ "$DTE_SRC" = dbus ] || [ "$KW_SRC" = dbus ]; } && [ $((NI % 5)) -eq 0 ]; then
     SOC=$(num "$(get get_bat_state)"); DTE=$(num "$(get get_distance_to_empty)")
     KW=$(num "$(get ask_power_status)")   # best-effort; not real kW
   fi
   A_SOC=dbus; A_DTE=dbus; A_KW=dbus
-  _v=""; [ "$SOC_SRC" != dbus ] && _v=$(cj SOC)
-  [ -n "$_v" ] && { SOC=$_v; SRCS="soc:can"; A_SOC=$(cjs SOC); } || SRCS="soc:dbus"
-  _v=""; [ "$DTE_SRC" != dbus ] && { _v=$(cj DTE); A_DTE=$(cjs DTE); [ -z "$_v" ] && { _v=$(cj DTEC); A_DTE=$(cjs DTEC); }; }  # VCU/CLU13 range first, cluster display second
+  _v=""; [ "$SOC_SRC" != dbus ] && { cjv SOC; _v=$R; }
+  [ -n "$_v" ] && { SOC=$_v; SRCS="soc:can"; cjsv SOC; A_SOC=$R; } || SRCS="soc:dbus"
+  _v=""; [ "$DTE_SRC" != dbus ] && { cjv DTE; _v=$R; cjsv DTE; A_DTE=$R; [ -z "$_v" ] && { cjv DTEC; _v=$R; cjsv DTEC; A_DTE=$R; }; }  # VCU/CLU13 range first, cluster display second
   [ -n "$_v" ] && { DTE=$_v; SRCS="$SRCS,dte:can"; } || { SRCS="$SRCS,dte:dbus"; A_DTE=dbus; }
-  _v=""; [ "$KW_SRC" != dbus ] && _v=$(cj KW)
-  [ -n "$_v" ] && { KW=$_v; SRCS="$SRCS,kw:can"; A_KW=$(cjs KW); } || SRCS="$SRCS,kw:dbus"
-  A_CLIM=$(cjs CLIMW); A_ACW=$(cjs ACW); A_PTCW=$(cjs PTCW); A_SPD=$(cjs SPD); A_ODO=$(cjs ODO)
+  _v=""; [ "$KW_SRC" != dbus ] && { cjv KW; _v=$R; }
+  [ -n "$_v" ] && { KW=$_v; SRCS="$SRCS,kw:can"; cjsv KW; A_KW=$R; } || SRCS="$SRCS,kw:dbus"
+  cjsv CLIMW; A_CLIM=$R; cjsv ACW; A_ACW=$R; cjsv PTCW; A_PTCW=$R; cjsv SPD; A_SPD=$R; cjsv ODO; A_ODO=$R
   SRCS="$SRCS,clim:${A_CLIM:-none}"
-  C_CAPWH=$(cj CAPWH); C_V12SOC=$(cj V12SOC); C_BMSSOC=$(cj BMSSOC); C_ACW1=$(cj ACW1); C_PTCW1=$(cj PTCW1)
-  C_TSR=$(cj TSR); C_EMOT=$(cj EMOT); C_EGEN=$(cj EGEN); C_ECLIM=$(cj ECLIM); C_ELDC=$(cj ELDC); C_EHEAT=$(cj EHEAT); C_SPD1=$(cj SPD1); C_DTE1=$(cj DTE1); C_ODO1=$(cj ODO1)
-  C_TSOCQ=$(cj TSOCQ); C_RTIMEQ=$(cj RTIMEQ); C_CHGQ=$(cj CHGQ)
-  C_ACW0=""; C_PTCW0=""; case "$A_ACW" in 2D:*|3D*) C_ACW0=$(cj ACW);; esac; case "$A_PTCW" in 2D:*|3D*) C_PTCW0=$(cj PTCW);; esac
-  C_SPD=$(cj SPD); C_SPDU=$(cj SPDU); C_CLIMW=$(cj CLIMW); C_ACW=$(cj ACW); C_PTCW=$(cj PTCW)
-  C_LDCW=$(cj LDCW); C_BATW=$(cj BATW); C_HEATW=$(cj HEATW); C_AMB=$(cj AMB); C_ODO=$(cj ODO)
-  C_GEAR=$(cj GEAR); C_CHG=$(cj CHG); C_TSOC=$(cj TSOC); C_RTIME=$(cj RTIME)
-  [ -z "$C_CLIMW" ] && C_CLIMW=$(cj DATCW)          # 3DHigh DATC total if the A/C+PTC parts are missing
+  cjv CAPWH; C_CAPWH=$R; cjv V12SOC; C_V12SOC=$R; cjv BMSSOC; C_BMSSOC=$R; cjv ACW1; C_ACW1=$R; cjv PTCW1; C_PTCW1=$R
+  cjv TSR; C_TSR=$R; cjv EMOT; C_EMOT=$R; cjv EGEN; C_EGEN=$R; cjv ECLIM; C_ECLIM=$R; cjv ELDC; C_ELDC=$R; cjv EHEAT; C_EHEAT=$R; cjv SPD1; C_SPD1=$R; cjv DTE1; C_DTE1=$R; cjv ODO1; C_ODO1=$R
+  cjv TSOCQ; C_TSOCQ=$R; cjv RTIMEQ; C_RTIMEQ=$R; cjv CHGQ; C_CHGQ=$R
+  C_ACW0=""; C_PTCW0=""; case "$A_ACW" in 2D:*|3D*) cjv ACW; C_ACW0=$R;; esac; case "$A_PTCW" in 2D:*|3D*) cjv PTCW; C_PTCW0=$R;; esac
+  cjv SPD; C_SPD=$R; cjv SPDU; C_SPDU=$R; cjv CLIMW; C_CLIMW=$R; cjv ACW; C_ACW=$R; cjv PTCW; C_PTCW=$R
+  cjv LDCW; C_LDCW=$R; cjv BATW; C_BATW=$R; cjv HEATW; C_HEATW=$R; cjv AMB; C_AMB=$R; cjv ODO; C_ODO=$R
+  cjv GEAR; C_GEAR=$R; cjv CHG; C_CHG=$R; cjv TSOC; C_TSOC=$R; cjv RTIME; C_RTIME=$R
+  [ -z "$C_CLIMW" ] && { cjv DATCW; C_CLIMW=$R; }          # 3DHigh DATC total if the A/C+PTC parts are missing
   [ -f /tmp/.ndg_feed ] && { . /tmp/.ndg_feed 2>/dev/null; SOC=$(num "${SoC:-$SOC}"); KW=$(num "${kW:-$KW}"); DTE=$(num "${DTE:-$DTE}"); }
   HP=$(awk "BEGIN{print int(${KW}*1.341)}" 2>/dev/null); [ -z "$HP" ] && HP=0  # print int() - busybox awk crashes on printf %d of a float
   HIST="${HIST:+$HIST,}$KW"; HIST=$(printf '%s\n' "$HIST" | tr ',' '\n' | tail -n "$HISTLEN" | tr '\n' ',' | sed 's/,$//') # NOT awk: busybox awk printf "%s%s" crashes (free(): invalid pointer),
@@ -195,8 +213,9 @@ while :; do
   # TAPS (b): each tapped script runs in the BACKGROUND so the data loop keeps going (on-car a
   # long 77 run froze the hub for a whole drive). Different scripts may run side by side; a tap on a script that is
   # still running is logged and ignored. $RS/<script>.pid while running, <script>.rc when it ends.
-  for f in "$TAPDIR"/*; do
-    [ -f "$f" ] || continue; scr=$(basename "$f"); now=$(at "$f"); last=$(cat "$ST/$scr" 2>/dev/null || echo 0)
+  while read -r now _md f; do
+    case "$_md" in 8*) ;; *) continue;; esac
+    scr=${f##*/}; tapst_get "$scr"; last=$_tg
     [ "$now" -gt "$last" ] 2>/dev/null || continue
     lg "tap: $scr (atime $last -> $now)"
     sp=$(spath "$scr")
@@ -208,8 +227,10 @@ while :; do
       echo $! > "$RS/$scr.pid"; RUN="running:$scr"; lg "start: $scr (pid $!)"
     fi
     touch -m "$f" 2>/dev/null          # re-arm (matters only if strictatime mount failed -> relatime)
-    at "$f" > "$ST/$scr"
-  done
+    tapst_set "$scr" "$now"
+  done <<EOT
+$(taps_stat)
+EOT
   RUNNING=""
   for p in "$RS"/*.pid; do [ -f "$p" ] || continue; scr=$(basename "$p" .pid)
     if [ -f "$RS/$scr.rc" ] || ! is_running "$scr"; then
