@@ -51,6 +51,27 @@ dltgrab(){   # the car's own DLT lines about the notice / resets / video focus /
     for f in $(ls -t /log_data/dltlog/* 2>/dev/null | head -n 4); do echo "== $f"
       if command -v dlt-convert >/dev/null 2>&1; then dlt-convert -a "$f" 2>/dev/null | grep -E "$PAT" | tail -n 200
       else strings "$f" 2>/dev/null | grep -E "$PAT" | tail -n 150; fi; done; } >> "$OUT/dlt_aa_notice.txt" 2>&1; }
+# Wi-Fi + AA link monitor for the hold loop (on-car 20261218: the AA session restarted every few minutes after ~7 s of
+# phone silence, the phone back within 0.3 s on the same Wi-Fi = a link/ping stall, not a lost AP; native.log was only
+# copied to the stick at connect, so nothing showed why). Read-only. Every call (10 s): the AP stations' signal / rates /
+# failure counters -> wifi_link.log. On a NEW AA TCP connection (= a reconnect): a marker + the car's DLT lines about the
+# projection session -> dlt_aa_drop.txt, in the background.
+aa_conn(){ awk 'NR>1 && $2 ~ /:14A8$/ && $4=="01"{print $3}' /proc/net/tcp 2>/dev/null | head -n 1; }
+linkmon(){
+  _c=$(aa_conn); _c=${_c:-none}; read -r _up _x < /proc/uptime
+  { echo "@ $(ts) up=$_up aa_tcp=$_c"
+    command -v wl >/dev/null 2>&1 && for _m in $(wl -i "$W0" assoclist 2>/dev/null | awk '{print $2}'); do
+      echo "  sta $_m: $(wl -i "$W0" sta_info "$_m" 2>/dev/null | grep -iE 'rssi|rate of last|failures|retr|tx pkts|rx data pkts|idle|in network' | tr -s ' \t' ' ' | tr '\n' ';')"; done; } >> "$OUT/wifi_link.log" 2>&1
+  if [ -n "${_lc:-}" ] && [ "$_c" != "$_lc" ]; then
+    mark "AA session change: tcp ${_lc} -> $_c (up=$_up) - see wifi_link.log / dlt_aa_drop.txt"
+    ( PAT='AndroidAuto|AAP|ByeBye|[Tt]ime ?out|[Pp]ing|[Dd]isconnect|Unmounted|Disabled|onCBAAP|TcpServer|socket|EPIPE|ECONNRESET'
+      { echo "### session change $(ts) up=$_up tcp ${_lc} -> $_c"
+        for f in $(ls -t /log_data/dltlog/* 2>/dev/null | head -n 2); do echo "== $f"
+          if command -v dlt-convert >/dev/null 2>&1; then dlt-convert -a "$f" 2>/dev/null | grep -E "$PAT" | tail -n 120
+          else strings "$f" 2>/dev/null | grep -E "$PAT" | tail -n 120; fi; done; } >> "$OUT/dlt_aa_drop.txt" 2>&1
+      cp "$NLOG" "$OUT/native.log" 2>/dev/null; sync ) </dev/null >/dev/null 2>&1 &
+  fi
+  _lc=$_c; }
 MODE="${NDG_AA_MODE:-selftest}"
 BIN="$NDG_CODE/bin"
 EXP_APP=8f0096bcc0734d4c9766c15bac54c42f302ed7057182c2573b5ac543913960e3,726c69ce627e9183771d11bdfac9acf9d92286a9b6c1a0d88bfbd6b5ac5a7d50
@@ -342,7 +363,8 @@ case "$got" in
     grep -q '^AA_CLUSTER_TBT=1' /tmp/.ndg_settings.conf 2>/dev/null && [ -f "$NDG_MODS/aa-cluster-tbt/follow.sh" ] && sh "$NDG_MODS/aa-cluster-tbt/follow.sh" start >>"$L" 2>&1
     # <<< mod:aa-cluster-tbt
     ( read -r _me _x < /proc/self/stat; echo "$_me" > "$LOCKP"   # the hold process now owns the one-instance lock
-      s=0; while [ $s -lt "$PJ_HOLD" ]; do sleep 10; s=$((s+10)) # : no longer ends on unplug (Stop / reboot do)
+      s=0; _lc=$(aa_conn); _lc=${_lc:-none}; while [ $s -lt "$PJ_HOLD" ]; do sleep 10; s=$((s+10)) # : no longer ends on unplug (Stop / reboot do)
+        linkmon; [ $((s % 60)) = 0 ] && cp "$NLOG" "$OUT/native.log" 2>/dev/null   # native.log on the stick stays current
         _na=$(grep -c "NOTICE_ANSWERED" "$NLOG" 2>/dev/null); [ "${_na:-0}" -gt "${_nb:-0}" ] && { _nb=$_na; sleep 2; probe "76-notice-answered#$_na"; cp "$NLOG" "$OUT/native.log" 2>/dev/null; dltgrab "notice answered"; }
         grep -q "bridge: closed\|ending native session" "$NLOG" 2>/dev/null && break; [ -f "$STOPF" ] && break; done
       teardown "hold ended after ${s}s"; mark "session ended" ) >/dev/null 2>&1 </dev/null &
