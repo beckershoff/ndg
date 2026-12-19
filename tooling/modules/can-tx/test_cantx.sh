@@ -33,9 +33,18 @@ def setrow(bus,id,hexs=None,age=None,drop=False):
             if drop: a['R'].remove(r); return
             if hexs is not None: r[6]=hexs
             if age is not None: r[5]=age
+            return
+    if not drop and hexs is not None: a['R'].append([bus,id,8,10,10,40,hexs])   # absent from the base: add it (0x56E)
 exec(mut)
 json.dump(a,open(T+'/'+name+'_all.json','w'),separators=(',',':')); json.dump(j,open(T+'/'+name+'_can.json','w'),separators=(',',':'))
 j['CARFAM']='3DH'; j['CARCODE']='NE'   # <name>_i5: the same data on a non-Inster car (the Ioniq 5 test IDs 0x4E8/0x4CC are refused on a 2D car)
+# 3D-High has no can1: its parked check reads can0 0x0A2 (the WHL_SPD11 layout), so the _i5 twin carries the same wheels there,
+# plus a live can0 row and ndg_canrx's uptime; a test may set w3 (0x0A2 hex, or None = never seen) and up (UP_MS)
+w=[r for r in a['R'] if r[0]==1 and r[1]=='386']
+w3=globals().get('w3', w[0][6] if w else None)
+a['R']=[r for r in a['R'] if r[0]!=1]+[[0,'41C',8,10,1.0,200,'0000406001000000']]+([[0,'0A2',8,10,20,40,w3]] if w3 else [])
+if globals().get('can0dead'): a['R']=[r for r in a['R'] if r[1]!='41C']
+j['UP_MS']=globals().get('up',60000)
 json.dump(a,open(T+'/'+name+'_i5_all.json','w'),separators=(',',':')); json.dump(j,open(T+'/'+name+'_i5_can.json','w'),separators=(',',':'))
 EOF
 }
@@ -72,11 +81,31 @@ for t in "0x4E8 01 00 00 00 14 00 01 00" "0x4CC 02 00 00 00 00 00 00 00"; do
 rc=$(run parked cluster-clear); [ "$rc" = 3 ] && ! grep -q DRYRUN "$T/out" && ok "Inster (2D): cluster-clear (0x4E8) refused too" || ko "2D clear rc=$rc"
 
 echo "== 2. parked interlock (real capture, mutated) =="
+# Inster (2D, can1): 0x115 with the parked check (manual send)
+N115="send 0x115 0D 00 00 0C 00 64 00 00"
 for c in tcsonly nocan1; do # : EPB applied alone, or standstill+pbrake alone, now counts as parked (wheels+Vanz still 0)
-  rc=$(run ${c}_i5 send 0x4E8 01 00 00 00 14 00 01 00); [ "$rc" = 0 ] && ok "$c -> allowed (one parking-brake source is enough, wheels/speed 0)" || ko "$c rc=$rc $(cat "$T/out")"; done
+  rc=$(run $c $N115); [ "$rc" = 0 ] && ok "Inster $c -> allowed (one parking-brake source is enough, wheels/speed 0)" || ko "$c rc=$rc $(cat "$T/out")"; done
 mk nobrake "setrow(1,'490','01000820000000F3'); setrow(1,'394','00000000FF831898')"
 for c in moving crawl epboff nobrake agedrow spd56e stale; do
-  rc=$(run ${c}_i5 send 0x4E8 01 00 00 00 14 00 01 00); [ "$rc" = 4 ] && ! grep -q DRYRUN "$T/out" && ok "$c -> refused: $(grep -o 'NOT PARKED.*' "$T/out" | cut -c1-150)" || ko "$c rc=$rc $(cat "$T/out")"; done
+  rc=$(run $c $N115); [ "$rc" = 4 ] && ! grep -q DRYRUN "$T/out" && ok "Inster $c -> refused: $(grep -o 'NOT PARKED.*' "$T/out" | cut -c1-150)" || ko "$c rc=$rc $(cat "$T/out")"; done
+# 3D-High (the owner, 2026-12-19): all four 0x0A2 wheel speeds < 5 km/h is enough (no brake bit on can0); on change, so an
+# old all-zero frame stands, and never seen since ndg_canrx started >= 10 s ago (can0 alive) = standing
+mk w49  "w3='9C009C009C009C00'"     # 156 x 0.03125 = 4.875 km/h
+mk w50  "w3='A0009C009C009C00'"     # FL 160 = 5.0 km/h
+mk w3none "w3=None"
+mk w3young "w3=None; up=5000"
+mk w3dead "w3=None; can0dead=1"
+for c in tcsonly nocan1 crawl epboff nobrake agedrow spd56e w49 w3none; do
+  rc=$(run ${c}_i5 send 0x4E8 01 00 00 00 14 00 01 00); [ "$rc" = 0 ] && ok "3D-High $c -> allowed (wheels < 5 km/h: $(grep -o '0x0A2[^;|]*' "$T/out" | head -1 | cut -c1-90))" || ko "3DH $c rc=$rc $(cat "$T/out")"; done
+for c in moving w50 w3young w3dead stale; do
+  rc=$(run ${c}_i5 send 0x4E8 01 00 00 00 14 00 01 00); [ "$rc" = 4 ] && ! grep -q DRYRUN "$T/out" && ok "3D-High $c -> refused: $(grep -o '0x0A2[^;|]*\|STALE[^|]*' "$T/out" | head -1 | cut -c1-110)" || ko "3DH $c rc=$rc $(cat "$T/out")"; done
+# preconditioning on 3D-High with TRY_UNTESTED alone (no TRY_3D_CAN); cluster frames still need both
+printf 'TRY_UNTESTED=1\n' > "$T/u.conf"
+rc=$(NDG_SETTINGS=$T/u.conf run parked_i5 send 0x227 FF 00 00 02 60 00 00 00); [ "$rc" = 0 ] && grep -q 'ay=\[00 C7 08 FF 00 00 40 03 00 00 00\]' "$T/out" \
+  && ok "3D-High, TRY_UNTESTED only: 0x227 -> 0x0C7 FF 00 00 40 03 (the frame that heated an EV6's battery)" || ko "pc3d 227 rc=$rc $(cat "$T/out")"
+rc=$(NDG_SETTINGS=$T/u.conf run parked_i5 send 0x4E8 01 00 00 00 14 00 01 00); [ "$rc" = 3 ] && ! grep -q DRYRUN "$T/out" && ok "3D-High, TRY_UNTESTED only: cluster test frame 0x4E8 refused (needs TRY_3D_CAN)" || ko "pc3d 4E8 rc=$rc $(cat "$T/out")"
+rc=$(NDG_SETTINGS=$T/u.conf run parked_i5 send 0x115 0D 00 00 0C 00 64 00 00); [ "$rc" = 3 ] && ! grep -q DRYRUN "$T/out" && ok "3D-High, TRY_UNTESTED only: nav 0x115 refused (needs TRY_3D_CAN)" || ko "pc3d 115 rc=$rc $(cat "$T/out")"
+rc=$(NDG_SETTINGS=/nonexistent run parked_i5 send 0x227 FF 00 00 02 60 00 00 00); [ "$rc" != 0 ] && ! grep -q DRYRUN "$T/out" && ok "3D-High, no opt-in: 0x227 refused" || ko "3dh noopt 227 rc=$rc $(cat "$T/out")"
 rc=$(NDG_CANALL=/nonexistent NDG_CANJSON=/nonexistent "$S" --dry-run cluster-clear >"$T/out" 2>&1; echo $?); [ "$rc" = 4 ] && grep -q NO-DATA "$T/out" && ok "no ndg_canrx data -> refused" || ko "nodata rc=$rc"
 rc=$(run parked check); [ "$rc" = 0 ] && grep -q "PARKED" "$T/out" && ok "check on the real parked capture: $(sed -n 2p "$T/out" | cut -c1-160)" || ko "check rc=$rc $(cat "$T/out")"
 # env override is ignored without --dry-run: point it at a parked fixture and run check (sends nothing) -> it must read /tmp/.ndg_can*.json instead
