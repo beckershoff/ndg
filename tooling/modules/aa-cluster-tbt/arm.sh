@@ -41,7 +41,7 @@ cpk(){ ndg_scrub nav < "$1" > "$2.new" 2>/dev/null && [ -s "$2.new" ] && mv -f "
 cpl(){ _n=$(wc -l < "$1" 2>/dev/null); _n=${_n:-0}; _of="/tmp/.ndg_aanav_off.${2##*/}"; _o=$(cat "$_of" 2>/dev/null); _o=${_o:-0}
   [ -f "$2" ] || _o=0; [ "$_n" -lt "$_o" ] && { _o=0; : > "$2"; }; [ "$_n" -gt "$_o" ] || return 0
   tail -n +$((_o+1)) "$1" 2>/dev/null | head -n $((_n-_o)) | ndg_scrub nav >> "$2" && echo "$_n" > "$_of"; }
-grab(){ cpl "$SLOG" "$OUT/aa_nav.log"; [ -s "$SLOG.1" ] && cpl "$SLOG.1" "$OUT/aa_nav.log.1"; cpk "$REC" "$OUT/aa_nav_record.json"; sync; }
+grab(){ cpl "$SLOG" "$OUT/aa_nav.log"; [ -s "$SLOG.1" ] && cpl "$SLOG.1" "$OUT/aa_nav.log.1"; cpk "$REC" "$OUT/aa_nav_record.json"; ndg_sync_bg; }   # never a blocking sync: every 10 s for the drive
 session_active(){
   for d in /sys/bus/usb/devices/*; do
     [ "$(cat "$d/idVendor" 2>/dev/null)" = 18d1 ] && case "$(cat "$d/idProduct" 2>/dev/null)" in 2d0[0-5]) echo "wired(AOA $(basename "$d"))"; return 0;; esac

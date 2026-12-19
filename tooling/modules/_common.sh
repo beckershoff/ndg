@@ -28,8 +28,15 @@ ts(){ date +%H:%M:%S 2>/dev/null || cut -d. -f1 /proc/uptime; }
 # blocking call hang the whole module/payload). See payload.sh for the rationale.
 if command -v timeout >/dev/null 2>&1; then T(){ _t=$1; shift; timeout "$_t" "$@"; }
 else T(){ _t=$1; shift; "$@" & _tp=$!; ( sleep "$_t"; kill -9 "$_tp" 2>/dev/null ) >/dev/null 2>&1 & _tw=$!; wait "$_tp" 2>/dev/null; _tr=$?; { kill "$_tw"; wait "$_tw"; } >/dev/null 2>&1; return "$_tr"; }; fi   # reap the killed watchdog under a redirect: no "Terminated (sleep ...; kill -9 ...)" job notice in the logs
-sec(){ echo "===== $* [$(ts)] =====" >>"$L"; sync 2>/dev/null; }
-run(){ _t=$1; shift; echo "+ $*" >>"$L"; T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo "  rc=$_rr [$(ts)]" >>"$L"; return "$_rr"; }   # returns the command's rc (was always 0: `run ... || STOP` never fired)
+# flush the logs to the stick WITHOUT waiting: `sync` flushes every filesystem, and on a busy boot (or while the stick is
+# being written) it blocked 20-35 s per call - wireless AA sat in it after its S3/S5/S6 headers. One background sync at a
+# time (coalesced across modules); the kernel writes the rest back on its own within ~30 s anyway.
+ndg_sync_bg(){ _sp=$(cat /tmp/.ndg_sync.pid 2>/dev/null); [ -n "$_sp" ] && [ -d "/proc/$_sp" ] && return 0
+  ( sync ) </dev/null >/dev/null 2>&1 & echo $! > /tmp/.ndg_sync.pid 2>/dev/null; }
+sec(){ echo "===== $* [$(ts)] =====" >>"$L"; ndg_sync_bg; }
+# the shared-AP command line carries the hotspot key (acquire OWNER PID SSID KEY ...): logged as <secret>
+run(){ _t=$1; shift; case "$*" in *"projection-ap.sh acquire "*) echo "+ $*" | sed 's/\(projection-ap[.]sh acquire [^ ]* [^ ]* [^ ]* \)[^ ]*/\1<secret>/' >>"$L";; *) echo "+ $*" >>"$L";; esac
+  T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo "  rc=$_rr [$(ts)]" >>"$L"; return "$_rr"; }   # returns the command's rc (was always 0: `run ... || STOP` never fired)
 # app/session bus (appphev, vbtd and other vendor services live here, NOT --system). /tmp/session_appmgr* is
 # often absent in our context -> fall back to a running session-bus app's /proc environ.
 # Pick a session-bus address that ACTUALLY CONNECTS. /tmp/session_appmgr can be STALE (address is set
@@ -69,4 +76,4 @@ connman_shadow(){
   rm -rf /tmp/.ndg_connman; mkdir -p /tmp/.ndg_connman; cp -a "$_cd"/. /tmp/.ndg_connman/ 2>/dev/null
   mount --bind /tmp/.ndg_connman "$_cd" 2>/dev/null && echo "[ndg] connman storage shadowed (tmpfs) — tether/profiles non-persistent, /rw_data untouched" >>"${L:-/dev/null}"
 }
-finish(){ echo "== module $MOD done rc=${1:-0} $(ts) -> $OUT ==" >>"$L"; sync 2>/dev/null; exit "${1:-0}"; }
+finish(){ echo "== module $MOD done rc=${1:-0} $(ts) -> $OUT ==" >>"$L"; ndg_sync_bg; exit "${1:-0}"; }

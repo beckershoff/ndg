@@ -9,7 +9,7 @@
 USB_ROOT="$(cat /tmp/.ndg_stick_dir 2>/dev/null)"; [ -n "$USB_ROOT" ] || USB_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"   # the stick, not the RAM copy
 [ -f /tmp/.ndg_nousb ] && { echo "refusing: the stick has been removed (recording writes to the stick)"; exit 1; }
 case "$USB_ROOT" in /media/*|/mnt/*|/run/media/*) ;; *) echo "refusing: $USB_ROOT is not a USB mount"; exit 1;; esac
-R=0; for p in /proc/[0-9]*; do c=$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null); case "$c" in *bin/ndg_canrx*|*/ndg_canrx\ *) R=1;; esac; done
+R=0; for p in /proc/[0-9]*; do c=$(tr '\0' ' ' 2>/dev/null <"$p/cmdline"); case "$c" in *bin/ndg_canrx*|*/ndg_canrx\ *) R=1;; esac; done
 [ "$R" = 1 ] || echo "WARNING: ndg_canrx not running - nothing will be recorded until it is"
 rm -f /tmp/.ndg_canrec.pause
 if [ -f /tmp/.ndg_canrec ]; then echo "recording (resumed) -> $(cat /tmp/.ndg_canrec)"; exit 0; fi

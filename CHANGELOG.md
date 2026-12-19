@@ -14,6 +14,7 @@ hub's Info page and in `session.log`: the tag, plus the commits since it and the
 - **E-GMP preconditioning** (Maps and the manual button) now only needs "Untested features"; it heated an EV6's battery
   (**ultragain**)
 - **Wireless CarPlay** fixes from a Kia Sportage on 260319 (**mtp-24**)
+- **Faster Wireless AA start:** NDG no longer waits on the USB stick while it starts or applies settings (up to 35 s each time)
 
 ### Details
 
@@ -33,6 +34,14 @@ hub's Info page and in `session.log`: the tag, plus the commits since it and the
 
 #### Fixed
 
+- **Stalls of 20-35 s in wireless Android Auto start-up and settings changes:** every module section header ran a global
+  `sync`, which on a busy boot (or while the stick was being written) blocked until the whole stick was flushed. A cold
+  boot sat in it twice before ListenSPP; re-arming after a projection restart, three times. The flush now runs in the
+  background (one at a time), and so do the 10 s log copies of the cluster turn-by-turn and EV model watchers.
+- **Privacy:** the phone's serial number (the WifiVersionResponse string Android Auto sends over Bluetooth) and the
+  projection hotspot's key (on the shared-AP command line and in the WifiInfoResponse dump) were written to the logs
+  even with LOG_RAW=0. The serial is now hashed (sn#…) and the key is shown as <secret> in every mode.
+- CAN recorder Start no longer prints "No such file or directory" for processes that end while it looks for ndg_canrx.
 - **Home Wi-Fi without a fixed address:** DHCP never worked on cars whose busybox lacks `udhcpc` (the Inster's too; a
   fixed `WIFI0_IP` hid it). NDG now uses its own busybox for it (#7, cheesedasher). The second link (WIFI_DUAL) had the
   same bug.

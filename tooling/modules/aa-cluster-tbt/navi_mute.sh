@@ -24,7 +24,7 @@ loaded(){ [ -n "$1" ] && grep -q "$SO" "/proc/$1/maps" 2>/dev/null; }
 fifo_send(){ [ -p "$FIFO" ] || return 1; T 3 sh -c "echo '$1' > $FIFO"; }
 S0=0; wait_log(){ i=0; while [ $i -lt "$2" ]; do tail -n +$((S0+1)) "$SLOG" 2>/dev/null | grep -qE "$1" && return 0; sleep 1; i=$((i+1)); done; return 1; }
 cpk(){ cp "$1" "$2.new" 2>/dev/null && [ -s "$2.new" ] && mv -f "$2.new" "$2" || rm -f "$2.new" 2>/dev/null; }
-grab(){ cpk "$SLOG" "$OUT/navi_mute.log"; sync; }
+grab(){ cpk "$SLOG" "$OUT/navi_mute.log"; ndg_sync_bg; }
 P=$(pidof1 AppNavi)
 
 if [ "${NDG_REVERT:-0}" = 1 ]; then

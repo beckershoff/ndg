@@ -42,7 +42,7 @@ loaded(){ [ -n "$1" ] && grep -q "$SO" "/proc/$1/maps" 2>/dev/null; }
 fifo_send(){ [ -p "$FIFO" ] || return 1; T 3 sh -c "echo '$1' > $FIFO"; }       # T: a FIFO without a reader would block
 S0=0   # wait_log only looks at shim-log lines written after line $S0 (this run)
 wait_log(){ i=0; while [ $i -lt "$2" ]; do tail -n +$((S0+1)) "$SLOG" 2>/dev/null | grep -qE "$1" && return 0; sleep 1; i=$((i+1)); done; return 1; }
-grab(){ cp "$SLOG" "$OUT/ev_aa_model.log" 2>/dev/null; sync; }
+grab(){ cp "$SLOG" "$OUT/ev_aa_model.log" 2>/dev/null; ndg_sync_bg; }   # never a blocking sync: this runs every 10 s for the drive
 
 # v1 leftovers: the old LD_PRELOAD line in the app-manager env file (never honoured by the launcher). Remove it.
 v1_cleanup(){

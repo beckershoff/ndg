@@ -70,10 +70,16 @@ BEGIN{ for(i=1;i<256;i++) O[sprintf("%c",i)]=i
 { s=$0
   if(s~/cmd: start [0-9.]+ [0-9]+ [^ ]+ [^ ]+/){ n=split(s,F," "); for(i=1;i<=n;i++) if(F[i]=="start"){ F[i+4]="<secret>"; break }
     s=F[1]; for(j=2;j<=n;j++) s=s " " F[j] }   # the projection hotspot key on the AA receiver command line
+  if(s~/projection-ap[.]sh acquire [^ ]+ [^ ]+ [^ ]+ [^ ]+/){ n=split(s,F," "); for(i=1;i<=n;i++) if(F[i]=="acquire"){ F[i+4]="<secret>"; break }
+    s=F[1]; for(j=2;j<=n;j++) s=s " " F[j] }   # ... and on the shared-AP command line (acquire OWNER PID SSID KEY CH ...)
+  if(s~/wpp .*\[3 WifiInfoResponse/ && (i=index(s,"]: "))) s=substr(s,1,i+2) "<payload hidden: hotspot key>"   # SSID+key+BSSID
   if(mode=="raw"){ if(s~/[=:]/) s=keys(s); print s; next }
   if(mode=="nav"){
     if(s~/(RAW|BAD) #[0-9]+ 0x/ && (i=index(s,": "))) s=substr(s,1,i+1) "<payload hidden>"
     gsub(/\047[^\047]+\047/,"\047<text>\047",s); if(index(s,"\":\"")) s=jkeys(s) }
+  if(s~/wpp .*\[5 WifiVersionResponse/ && (i=index(s,"]: "))) s=substr(s,1,i+2) "<payload hidden>"   # carries the phone serial
+  if(s~/WifiVersionResponse field [0-9]+ = "/){ i=index(s," = \""); v=substr(s,i+4); e=index(v,"\"")
+    if(e) s=substr(s,1,i+3) hv(substr(v,1,e-1),"sn") substr(v,e) }   # AA_IDENTITY: the phone serial number
   if(s~/[=:]/) s=keys(s)
   if(index(s,":")) s=macs(s)
   s=vins(s); s=nums(s); if(index(s,".")) s=coords(s)

@@ -111,7 +111,7 @@ if [ "${NDG_REVERT:-0}" != 1 ]; then
 fi
 # release our lock on every exit through finish (a stale pid is ignored by readers anyway, but a clean file avoids doubt)
 finish(){ for _lf in "$LOCKP" "$LOCKW"; do [ "$(cat "$_lf" 2>/dev/null)" = "$$" ] && rm -f "$_lf"; done
-  echo "== module $MOD done rc=${1:-0} $(ts) -> $OUT ==" >>"$L"; sync 2>/dev/null; exit "${1:-0}"; }
+  echo "== module $MOD done rc=${1:-0} $(ts) -> $OUT ==" >>"$L"; ndg_sync_bg; exit "${1:-0}"; }
 STOPF=/tmp/.ndg_aa_stop; [ "${NDG_REVERT:-0}" = 1 ] || rm -f "$STOPF"   # android-auto/wireless-stop.sh creates it -> clean teardown
 AAUUID="4DE17A00-52CB-11E6-BDF4-0800200C9A66"
 FORCE=""; [ "${AA_FORCE:-0}" = 1 ] && FORCE=" force"
@@ -209,7 +209,7 @@ teardown(){
   # our one-instance lock: released by whoever ends the session (bring-up process or hold subshell)
   _lp=$(cat "$LOCKP" 2>/dev/null); { [ "$_lp" = "$$" ] || [ "$_lp" = "${_me:-x}" ]; } && rm -f "$LOCKP"
   ( sh "$NDG_MODS/android-auto/bridge-reconcile.sh" ) >/dev/null 2>&1 </dev/null &
-  ndg_scrub_cp "$NLOG" "$OUT/native.log"; ndg_scrub_cp "$VLOG" "$OUT/vbtd.log"; sync
+  ndg_scrub_cp "$NLOG" "$OUT/native.log"; ndg_scrub_cp "$VLOG" "$OUT/vbtd.log"; ndg_sync_bg
 }
 
 if [ "${NDG_REVERT:-0}" = 1 ]; then
