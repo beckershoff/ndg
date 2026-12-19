@@ -29,9 +29,9 @@ DHCONF=/tmp/.ndg_dual_udhcpc.sh
 SSHPID=/tmp/.ndg_dual_ssh.pid
 IPT=""; for p in /usr/sbin/iptables /sbin/iptables /usr/bin/iptables; do [ -x "$p" ] && { IPT="$p"; break; }; done
 # a DHCP client: the car's own, else a busybox that has the applet (the stick's static one, staged by wireless AA)
-DHC=""; command -v udhcpc >/dev/null 2>&1 && DHC=udhcpc
-[ -z "$DHC" ] && for b in /run/.ndg_aa_bin/busybox /tmp/.ndg_aa_bin/busybox "$BIN/ndg_busybox" busybox; do
-  "$b" udhcpc --help >/dev/null 2>&1 && { DHC="$b udhcpc"; break; }; done
+# ("$BIN/ndg_busybox" by that name never worked: busybox only runs `<self> udhcpc` when its own name starts with busybox)
+[ -f "$BIN/ndg_busybox" ] && [ ! -x "$W/busybox" ] && cp "$BIN/ndg_busybox" "$W/busybox" 2>/dev/null && chmod 0755 "$W/busybox"
+DHC=$(hw_dhc)
 
 # RAM log (wpa_supplicant's own lines, may name the network) + this run's scrubbed log on the stick + stdout (tap log)
 say(){ echo "$(cut -d' ' -f1 /proc/uptime 2>/dev/null) $*" >>"$LOGF" 2>/dev/null; echo "$*" | ndg_scrub >>"$L"; echo "$*" | ndg_scrub; }

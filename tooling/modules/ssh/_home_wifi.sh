@@ -26,8 +26,23 @@ hw_conf(){
   mkdir -p "$W/home/.ssh"
   for b in dropbear dropbearkey; do cp "$BIN/$b" "$W/$b" 2>/dev/null && chmod 0755 "$W/$b"; done
   cp "$BIN/tcpdump" "$W/tcpdump" 2>/dev/null && chmod 0755 "$W/tcpdump"
+  # the stick's static busybox (it has udhcpc; some cars' busybox does not, e.g. Ioniq 5 fw 240710, issue #7). Staged as
+  # "busybox": a busybox binary only runs applets as `busybox <applet>` when its own name starts with "busybox"
+  [ -f "$BIN/ndg_busybox" ] && cp "$BIN/ndg_busybox" "$W/busybox" 2>/dev/null && chmod 0755 "$W/busybox"
   echo "private config: $([ -f "$PRIV" ] && echo "present ($(grep -c '^[A-Z]' "$PRIV") keys)" || echo "ABSENT -> home Wi-Fi/SSH skipped") ; dropbear=$([ -x "$W/dropbear" ] && echo ok || echo MISSING)" >>"$L"
 }
+
+# a DHCP client that really works: the car's udhcpc, else a busybox that HAS the applet (the car's busybox may lack it:
+# "udhcpc: applet not found", issue #7), else the stick's busybox staged by hw_conf or by wireless Android Auto.
+# Prints the command ("udhcpc" or "<busybox> udhcpc"), nothing if there is none.
+hw_dhc(){
+  command -v udhcpc >/dev/null 2>&1 && { echo udhcpc; return 0; }
+  for _b in "$(command -v busybox 2>/dev/null)" "${W:-/tmp/.ndg}/busybox" /run/.ndg_aa_bin/busybox /tmp/.ndg_aa_bin/busybox; do
+    [ -n "$_b" ] && [ -x "$_b" ] || continue
+    # by its text, not the exit code (an older busybox exits 1 after printing an applet's --help)
+    case "$("$_b" udhcpc --help 2>&1)" in *udhcpc*) case "$("$_b" udhcpc --help 2>&1)" in *"applet not found"*) ;; *) echo "$_b udhcpc"; return 0;; esac;; esac
+  done
+  return 1; }
 
 # wpa_supplicant config for the networks in ndg-private.conf: $1 = file, $2 = ctrl_interface dir
 hw_wpa_conf(){
@@ -154,12 +169,11 @@ case "$1" in
 esac
 EOS
     chmod +x "$W/udhcpc.script"
-    DHC=""; command -v udhcpc >/dev/null 2>&1 && DHC="udhcpc"
-    [ -z "$DHC" ] && command -v busybox >/dev/null 2>&1 && DHC="busybox udhcpc"
+    DHC=$(hw_dhc)
     if [ -n "$DHC" ]; then
       echo "DHCP client: $DHC" >>"$L"
       T 30 $DHC -i "$WIFI" -s "$W/udhcpc.script" -t 8 -T 2 -A 2 -n -q -f >>"$L" 2>&1
-    else echo "no udhcpc/busybox DHCP client present -> static fallback" >>"$L"; fi
+    else echo "DHCP unavailable: no udhcpc, and no busybox with the udhcpc applet (the stick's ndg_busybox is missing) -> static fallback; set WIFI0_IP/WIFI0_GW in ndg-private.conf" >>"$L"; fi
   fi
   DHCPIP=$(ip -4 addr show "$WIFI" 2>/dev/null | sed -n 's#.*inet \([0-9.]*/[0-9]*\).*#\1#p' | head -1)
   echo "post-DHCP ip=[${DHCPIP:-none}]" >>"$L"

@@ -261,13 +261,18 @@ static void other_sample(void); static void th_sample(void); static void th_json
    decoded (the hub's "fast CAN data not detected on this car" note). Not fast: the speed comes from the slow SPD (mph
    converted) and the wheel speeds from the 2D 0x130 frame, so the Speed page still moves on a car without the can1 mirror. */
 static int fast_seen;
+static long w3_ms = -1;   /* last 3D-High 0x0A2 wheel-speed frame (on change), -1 = never */
 static const char *fast_src(void);
 static void write_fast(void){
   char tmp[300]; snprintf(tmp,sizeof tmp,"%s.tmp",p_fast); FILE *o=fopen(tmp,"w"); if (!o) return;
   const char *fs = fast_src(); double spd = F.spd, w[4] = {F.w[0],F.w[1],F.w[2],F.w[3]}; int wok = F.ok_w;
   if (strcmp(fs,"fast")){
     if (fset[SPD]){ spd = fv[SPD]; if (fset[SPDU] && fv[SPDU] == 1.0) spd *= 1.609344; }    /* SPDU 1 = mph */
-    if (!wok && fset[WFL] && fset[WFR] && fset[WRL] && fset[WRR]){ w[0]=fv[WFL]; w[1]=fv[WFR]; w[2]=fv[WRL]; w[3]=fv[WRR]; wok=1; } }
+    if (!wok && fset[WFL] && fset[WFR] && fset[WRL] && fset[WRR]){ w[0]=fv[WFL]; w[1]=fv[WFR]; w[2]=fv[WRL]; w[3]=fv[WRR]; wok=1; }
+    /* 3D-High 0x0A2 (on change): moving wheels change it every ~50 ms, so a frame < 1 s old is current; an older one is
+       only trusted when it said standstill (the car sends one all-zero frame on stopping, then nothing) */
+    if (w3_ms >= 0){ double m = (F.w[0]+F.w[1]+F.w[2]+F.w[3])/4;
+      if (now_ms()-w3_ms <= 1000 || m == 0.0) spd = m; } }
   fprintf(o,"{\"T\":%ld,\"fs\":\"%s\",\"steer\":%.1f,\"sok\":%d,\"w\":[%.2f,%.2f,%.2f,%.2f],\"wok\":%d,\"lat\":%.2f,\"lon\":%.2f,\"yaw\":%.2f,\"eok\":%d,\"spd\":%.1f,"
             "\"acc\":%d,\"acc_main\":%d,\"vset\":%d,\"gap\":%d,\"obj\":%d,\"dist\":%.1f,\"rel\":%.1f,\"olat\":%.1f,\"lfa\":%d,\"lkastq\":%.2f,\"drvtq\":%.2f,\"ldwl\":%d,\"ldwr\":%d,\"phase\":%d,\"p\":",
           now_ms(), fs, F.steer, F.ok_s, w[0],w[1],w[2],w[3],wok,F.lat,F.lon,F.yaw,F.ok_e,spd,
@@ -602,6 +607,13 @@ static void decode_frame(int ifi, uint32_t id, int eff, const uint8_t *d, int le
   case 0x036: NEED(fam == 2); if (eff || len < 5) return; v = B(4);
     if (v == 0 || (v >= 5 && v <= 7)){ put(GEAR, v, "3DH:036"); F.prnd = v == 0 ? 1 : v == 5 ? 0 : v == 6 ? 3 : 2; F.ok_prnd = 1; }
     return;
+  /* cheesedasher (Ioniq 5 AU, fw 240710; checked on his 2026-12-19 drive recording): 0x0A2 = the four wheel speeds, 16-bit
+     little endian x0.03125 km/h (FL FR RL RR, the WHL_SPD11 layout), on change: ~20 Hz while the car moves, one all-zero
+     frame when it stops. At steady speed the mean reads ~4 % under the cluster's 0x1AB (the cluster's usual over-read);
+     0x1AB itself updates every 100-600 ms. Feeds the wheel speeds and, while fresh, the FAST feed's speed (write_fast). */
+  case 0x0A2: NEED(fam == 2); if (eff || len < 8) return;
+    for (int k=0;k<4;k++) F.w[k]=((u>>(16*k))&0x3fff)*0.03125;
+    F.ok_w = 1; w3_ms = now_ms(); return;
   case 0x1AB: NEED(fam == 2);                                /* CLU_DisSpdVal - ONLY in 3DHigh (2D 0x1AB = VCU flags) */
     put(SPD, (B(6) + (unsigned)((u>>54)&0xc))*0.5, "3DH:1AB"); /* vendor-exact: byte6 + ((byte7&3)<<2), x0.5 */
     put(SPDU, (u>>30)&3, "3DH:1AB");                         /* CF_Clu_SPEED_UNIT = table entry 1 (byte3 bit6 len2) */
