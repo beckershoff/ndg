@@ -4,8 +4,9 @@
 # by one AppProjection restart (worker.sh). Needs $L (log) and $BIN (the build's binaries).
 FW=/app/lib/libCarPlayAppFramework.so
 CPFW=/run/.ndg_cp_fw                                  # the shim's DT_NEEDED is $CPFW/libCarPlayAppFramework.real.so
-CPAAC_FW_SHA=e3603e6b0744cf07724cc5cc79ea01ea3d9207d7eaf37c544c7ce26536ecd7a2   # the only framework the shim knows
+CPAAC_FW_SHA="e3603e6b0744cf07724cc5cc79ea01ea3d9207d7eaf37c544c7ce26536ecd7a2 a19b62aea8cb6ca08a4dfd344856676e04910028713391492e4b5d0c3e4e513f"   # frameworks the shim knows: 260128, 260319
 CPAACLOG=/run/iap2bt/cpaac.log
+cpaac_fw_known(){ case " $CPAAC_FW_SHA " in *" ${1:-none} "*) return 0;; esac; return 1; }   # $1 = sha256 of a framework
 ap_pid(){ pidof AppProjection 2>/dev/null | cut -d' ' -f1; }
 fw_bound(){ grep -q " $FW " /proc/mounts 2>/dev/null; }
 unbind_fw(){ _n=0; while umount -l "$FW" 2>/dev/null; do _n=$((_n+1)); [ "$_n" -ge 8 ] && break; done; [ "$_n" -gt 0 ] && echo "audio shim: unbound $_n framework mount(s)" >>"$L"; return 0; }
@@ -32,7 +33,7 @@ cp_stage_bind(){
   unbind_fw   # $FW must be the genuine framework when it is copied (its sha is checked below)
   mkdir -p /run/.ndg_cp_fw; chmod 755 /run/.ndg_cp_fw
   _rn=/run/.ndg_cp_fw/libCarPlayAppFramework.real.so; _sn=/run/.ndg_cp_fw/libcpaac.so
-  if ! cp "$FW" "$_rn.new" || ! cp "$BIN/libcpaac.so" "$_sn.new" || [ "$(sha256sum "$_rn.new" | cut -c1-64)" != "$CPAAC_FW_SHA" ]; then
+  if ! cp "$FW" "$_rn.new" || ! cp "$BIN/libcpaac.so" "$_sn.new" || ! cpaac_fw_known "$(sha256sum "$_rn.new" | cut -c1-64)"; then
     rm -f "$_rn.new" "$_sn.new"; echo "audio shim: staging into /run/.ndg_cp_fw failed - skipped" >>"$L"; return 1; fi
   mv -f "$_rn.new" "$_rn"; mv -f "$_sn.new" "$_sn"; chmod 755 "$_rn" "$_sn"
   smk '_' /run/.ndg_cp_fw "$_rn" "$_sn"
