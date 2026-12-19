@@ -81,19 +81,38 @@ frames altogether (AA_NAVI_MUTE=1). `AA_TBT_NATIVE_LANES=1` restores the old yie
 
 aa_nav.so, ndg_aa_native.so, ndg_vbtd_bridge.so are now built from recovered source (on the stick from 20261217-1546). The
 previous prebuilt copies are in tooling/private/prebuilt/retired/next-e5db889/ if wireless AA or cluster TBT regress.
-test_canrx.sh / test_cantx.sh: ~20 / ~53 cases need the CAN captures lost in the wipe (or still expect main's
-behaviour); re-record a capture (parked + a short drive) and rebase the tests.
+test_canrx.sh now SKIPs the cases that need the captures lost in the wipe (19 synthetic checks pass); test_cantx.sh still
+has 25 failing cases (lost captures, or still expecting main's behaviour). Re-record a capture (parked + AC charge + a short
+drive) into a private test-captures folder and rebase both.
 
 ## E-GMP fast data
 
-N Sound / Speed page on 3D-High cars run on the slow, on-change data (cluster speed 0x1AB, drive power): the Inster's
-10 Hz can1 mirror (speed 0x4F1, pack 0x595, motor 0x524) has not been found on E-GMP. Ask an IONIQ 5/6 / EV6 owner for a
-parked + short-drive CAN recording (both buses) and look for 10-50 Hz frames carrying speed, torque / power and pedal.
+E-GMP head units see can0 only (cheesedasher's 240710 Ioniq 5: can1/can2 silent), all of it on change. 0x0A2 (four wheel
+speeds, ~20 Hz while moving) now feeds the Speed page / N Sound and the 3D-High parked check. Still missing: a brake bit
+(none in his 2026-12-19 drive; 0x465 / 0x382 never changed) and a fast torque / pedal frame.
+
+## Android Auto helper on firmware 240710 (per-firmware tables)
+
+ndg_aa_native.c hard-codes the 260128 AppProjection RVAs (onStartAAPInterface, CAAPCtrl vtable, notice check + its lea /
+call / 17-byte context, state singleton + loader, navi-focus slots + their three sendNaviFocusChange sites, GOT slot,
+Q_FUNC_INFO strings). Split them into a table per AppProjection build-id, like navi_mute_shim.c's FW[], and add 240710 once
+cheesedasher sends the rest (issue #3; so far: onStart 0x148F30, notice 0x7D2F0, key 0x1A9F20, GOT 0x432958, strings
+0x1BFC60 / 0x1AD5C0 / 0x1AC8C0; rodata looks shifted by -0x2EC0 and data by -0x3000 against 260128). navi_mute: 240710
+AppNavi build-id a0b7a1dc.. plus its six offsets (GOT, PLT, two call sites, SetCANMicomRecv, SetCANTPSENDMsg).
+
+## Preconditioning on E-GMP
+
+- precond-timer (the manual button) does not re-assert 0x0C7 when AppNavi overwrites it ("route active, no station" stopped
+  an EV6's heating mid-countdown, ultragain #4); only the Maps relay does. Port the relay's overwrite check to pt_run.
+- 3D-High preconditioning runs with TRY_UNTESTED=1 alone (EV6-confirmed frames); confirm on an Ioniq 5 (cheesedasher).
+- CarPlay: write the 0xF0 channel-open record in ndg_vbtd_bridge.c's poll_thread (mtp-24's suggestion) and drop
+  cp-marker.sh's FIFO write; about 2 of 3 cold starts still stall after the iAP2 negotiation on his Sportage.
 
 ## Contributors' work not yet ported
 
 - Issue #3 (Ioniq 5 AU, 240710): EV model end-to-end confirmed; 240710 already a "try" tier in _support.sh.
-- cheesedasher 6436c98: 240710 provisional can-rx overrides.
+- cheesedasher's fork (a199166): 0x0A2 is ported (as wheel speeds + fast speed); his 0x465 brake candidate is not (it never
+  changed on his drive).
 - On the car: ndg_inject now falls back to a worker thread parked in poll/epoll/select/nanosleep (>= 256 KiB stack)
   when the main thread is busy (ultragain #4, vbtd-51 in futex). Host-tested only; watch S7 in session.log. The futex
   fallback from #4 was not taken (the heap lock is a futex: deadlock risk). startup-confirm under usb2root: documented

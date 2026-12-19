@@ -7,13 +7,47 @@ hub's Info page and in `session.log`: the tag, plus the commits since it and the
 
 ## Unreleased (since v2026.12.18)
 
+### Highlights
+
+- **Wi-Fi / SSH** joins networks without a fixed address on cars whose busybox has no DHCP client (**cheesedasher**)
+- **E-GMP:** wheel speeds from 0x0A2, so N Sound and the Speed page follow the car without lag (**cheesedasher**)
+- **E-GMP preconditioning** (Maps and the manual button) now only needs "Untested features"; it heated an EV6's battery
+  (**ultragain**)
+- **Wireless CarPlay** fixes from a Kia Sportage on 260319 (**mtp-24**)
+
 ### Details
+
+#### New
+
+- **3D-High wheel speeds:** can0 0x0A2 (four wheels, ×0.03125 km/h, about 20 Hz while moving) feeds the Speed page's
+  wheel speeds and the fast speed N Sound uses; the cluster's 0x1AB updates only every 100-600 ms. Found and checked on an
+  Ioniq 5 drive by cheesedasher.
+- **3D-High parked check** for the CAN TX test page: all four wheel speeds under 5 km/h (E-GMP has none of the Inster's
+  can1 speed / brake frames, and no brake bit was found).
+
+#### Changed
+
+- **3D-High preconditioning** (Maps relay and the Preconditioning page) runs with TRY_UNTESTED=1 alone: the translated
+  0x0C7 / 0x4ED started an EV6's battery heater (ultragain, #4). Cluster turn-by-turn and the CAN TX hand tests on 3D-High
+  still also need TRY_3D_CAN=1.
 
 #### Fixed
 
+- **Home Wi-Fi without a fixed address:** DHCP never worked on cars whose busybox lacks `udhcpc` (the Inster's too; a
+  fixed `WIFI0_IP` hid it). NDG now uses its own busybox for it (#7, cheesedasher). The second link (WIFI_DUAL) had the
+  same bug.
+- **Wireless CarPlay** (mtp-24, PR #6, Kia Sportage NQ5 on 260319): the iAP2 worker learns the Bluetooth channel (it
+  dropped every frame), the hotspot's DHCP server starts (it was called by a name busybox does not know), the car's IPv6
+  CarPlay firewall chain is hooked for wlan0, the audio shim accepts the 260319 framework, car-initiated iAP2 links are
+  bridged, and the phone is asked to connect after a cold boot.
 - **SSH on the projection hotspot** can be switched on again. Its switch never saved (the setting had no allowed
   values for the hub), and the Projection settings card stayed hidden when Show CAN ids was off. With Developer tools
   on, the switch is on the Android Auto page again as well as on Projection settings › Advanced.
+
+#### Thanks
+
+cheesedasher (Ioniq 5 AU on 240710: the DHCP report, the 0x0A2 wheel speeds, a timed drive recording), mtp-24 (wireless
+CarPlay on a Kia Sportage NQ5, 260319), ultragain (the EV6 preconditioning test this relies on).
 
 ## v2026.12.18 (18 December 2026)
 
