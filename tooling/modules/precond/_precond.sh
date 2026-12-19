@@ -7,7 +7,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # privacy: CANService logs street / destination / charger names and TP text bytes only with the stick setting LOG_RAW=1
 [ -n "${NDG_LOG_RAW:-}" ] || NDG_LOG_RAW=$(sed -n 's/^LOG_RAW=\([0-9]*\).*/\1/p' /tmp/.ndg_settings.conf 2>/dev/null | head -n 1); export NDG_LOG_RAW
 PC_DIR="$(cd "$(dirname "$0")" && pwd)"; PC_USB="$(cd "$PC_DIR/../.." && pwd)"
-EXP_CANSERVICE=dfe0af09dc9e6624d217196b9f1f56043fdbefb2d38e59df9f5e0281ca020fc7   # rewritten by the CANService build script
+EXP_CANSERVICE=eedf7a71f3f876859e7e2007968b2fac51b216ceae1b6e2c25153777c6aa5be6   # rewritten by the CANService build script
 PT_REQ=/tmp/.ndg_ptimer.req; PT_PID=/tmp/.ndg_ptimer.pid; PT_STF=/tmp/.ndg_ptimer_status; PT_JSON=/tmp/.ndg_ptimer.json
 pst(){ echo "$(date +%H:%M:%S 2>/dev/null) $*" > "$PT_STF"; }
 PC_SESS=$(cat /tmp/.ndg_session_dir 2>/dev/null); [ -d "$PC_SESS" ] || PC_SESS="$(cat /tmp/.ndg_stick_dir 2>/dev/null)"; [ -d "$PC_SESS" ] || PC_SESS="$PC_USB"

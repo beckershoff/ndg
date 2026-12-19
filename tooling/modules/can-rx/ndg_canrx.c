@@ -77,7 +77,7 @@
  *
  * State JSON: {"T":ms,"IDS":n,"FAM":"2D|3DL|3DH|?","FAMN":[n2D,n3DL,n3DH],"CAR":"Inster/2D|Ioniq 5/3DHigh|unknown",
  *        "CARFAM":"2D|3DL|3DH|?","CARCODE":"AX","CANDB":"2D|3DL|3DH|?","CARQ":"how it was decided",
- *        "SRCSEL":{..},"FAST_SRC":"fast|slow|none","FAST_SEEN":0|1,"KW":x,"KW_OK":0|1,"KW_SRC":"..","KW_AGE":ms,
+ *        "SRCSEL":{..},"FAST_SRC":"fast|slow|none","FAST_SEEN":0|1,"UP_MS":ms since start,"KW":x,"KW_OK":0|1,"KW_SRC":"..","KW_AGE":ms,
  *        <field>... , "F":{"if:id":"hex",...}}
  * <field>_OK = 1 once the value has been decoded since start (frames are on-change); <field>_AGE = ms since.
  * Battery keys (d, can-rx/FIELDS.md): BATT_KW (+ discharge / - charge), BATT_V, BATT_A, BT_MIN, BT_MAX, BT_INLET,
@@ -1024,6 +1024,8 @@ static void write_state(const char *state, long t){
   fprintf(o,",\"CANDB\":\"%s\",\"CARQ\":",cf<0?"?":famname[cf]); jstr(o,car_q);
   fprintf(o,",\"SRCSEL\":{\"CLIM\":\"%s\",\"SPD\":\"%s\",\"DTE\":\"%s\",\"ODO\":\"%s\"}", sel_clim, sel_spd, sel_dte, sel_odo);
   fprintf(o,",\"FAST_SRC\":\"%s\",\"FAST_SEEN\":%d", fast_src(), fast_seen);
+  { static long t0 = -1; if (t0 < 0) t0 = t; fprintf(o,",\"UP_MS\":%ld", t - t0); }   /* since the first state write (CANService:
+                                                     an on-change frame not seen in this long has not changed) */
   th_json(o);
   for (int f=0; f<NFLD; f++){
     int g = out_map(f);

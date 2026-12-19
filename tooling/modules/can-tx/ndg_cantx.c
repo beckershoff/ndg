@@ -57,6 +57,8 @@
  *   - can0 0x56E CF_Clu speed == 0 if it has been seen (on-change frame; absent = accepted, can1 decides)
  *   - parking brake: can1 0x490 EPB11 EPB_STATUS == 2 AND can1 0x394 TCS13 PBRAKE_ACT == 1, both age <= 2000 ms
  *     (gear P is NOT used: 0x200/0x1AD gear codes are unconfirmed on 2D, see CAN-INVENTORY.md)
+ *   3D-High (no can1 there): all four can0 0x0A2 wheel speeds < 5 km/h (an on-change frame: its last value stands; never
+ *   seen since ndg_canrx started >= 10 s ago with can0 alive = the wheels have not changed = standing); see il3d().
  *   Any failure -> REFUSED (logged with the reason), nothing sent.
  *
  * RATE: >= 40 ms between ANY two frames (also across processes: /tmp/.ndg_cantx.rate, read-modify-written per frame under
@@ -257,8 +259,14 @@ static int is_inster_json(const char *j){
  * (fw 260319: cluster TBT) and an EV6 (fw 260128: route / turns on the cluster, preconditioning). */
 static int is_3d_json(const char *j){ return j && strstr(j,"\"CARFAM\":\"3DH\"") && setting_int("TRY_UNTESTED",0) == 1 && setting_int("TRY_3D_CAN",0) == 1; }
 static int tx_car_ok(const char *j){ return is_inster_json(j) || is_3d_json(j); }
+/* preconditioning alone on a 3D-High car: TRY_UNTESTED=1 is enough (no TRY_3D_CAN). The translated 0x0C7 + 0x4ED are what
+   AppNavi sends there, and on an EV6 (ultragain, #4, fw 260128) our precond.start started the 5 kW battery heater and the
+   cluster's conditioning icon; Ioniq 5 / 6 not yet seen. Cluster turn-by-turn and the hand tests still need both opt-ins. */
+static int is_3dh_car(const char *j){ return j && strstr(j,"\"CARFAM\":\"3DH\"") != NULL; }
+static int pc3d_json(const char *j){ return is_3dh_car(j) && !is_inster_json(j) && setting_int("TRY_UNTESTED",0) == 1; }
 static const char *carword(const char *j){
   if (is_3d_json(j)) return "3D-High car: translated frames (TRY_UNTESTED=1 + TRY_3D_CAN=1; reverse engineered, owner-tested on an IONIQ 6 and an EV6)";
+  if (pc3d_json(j)) return "3D-High car: preconditioning only (TRY_UNTESTED=1; translated 0x0C7 + 0x4ED; heated an EV6's battery, untested on Ioniq 5/6)";
   if (!is_inster_json(j)) return "NOT an Inster or an opted-in car (needs CARFAM 2D + CARCODE AX, or TRY_UNTESTED=1 on 2D/3DL, or both opt-ins on 3DH)";
   return (is_ax_json(j) && strstr(j,"\"CARFAM\":\"2D\"")) ? "Inster (AX, 2D)" : "untested 2D/3DL car (not an Inster; TRY_UNTESTED=1)"; }
 /* Inster (classic) frame -> the 3D-High frame AppNavi sends for the same content (canDBGen >= 2 branch). 0 = no translation.
@@ -541,23 +549,56 @@ static frame_t row(const char *all, long fileage, int bus, int id){
   f.len=n; f.age=age+(fileage>0?fileage:0); f.ok=1; return f; }
 
 typedef struct {
-  int ok; char why[700]; int fam2d; int inster; int car3d; int fresh;
+  int ok; char why[700]; int fam2d; int inster; int car3d; int pc3d; int fresh;
   double soc; int soc_ok; double amb; int amb_ok; double heatw; int heat_ok;
 } il_t;
 
+/* 3D-High PARKED check (the owner, 2026-12-19: all four wheels under 5 km/h is enough). None of the Inster's can1 frames
+   exist there (E-GMP head units see can0 only), and no brake bit was found on can0 (cheesedasher's 240710 drive).
+   can0 0x0A2 = the four wheel speeds, x0.03125 km/h, ON CHANGE: ~20 Hz while the wheels turn, one all-zero frame when the
+   car stops, then nothing. So its LAST value stands however old it is, and if it has not been seen since ndg_canrx
+   started (>= 10 s ago) while can0 is alive, the wheels have not changed: the car has been standing since then. */
+static int bus_alive(const char *all, long fileage, int bus){   /* any row of that bus with age <= FRESH_MS */
+  char pat[16]; snprintf(pat,sizeof pat,"[%d,\"",bus); const char *p=all;
+  while (p && (p=strstr(p,pat))){ int dlc; long cnt, age; double rate; const char *q=strchr(p+strlen(pat),'"');
+    if (q && sscanf(q+1,",%d,%ld,%lf,%ld",&dlc,&cnt,&rate,&age)==4 && age+(fileage>0?fileage:0)<=FRESH_MS) return 1;
+    p+=strlen(pat); }
+  return 0; }
+static void il3d(il_t *r, const char *j, const char *a, long aa, char *w, size_t n){
+#define ADD3(...) do{ size_t _l=strlen(w); snprintf(w+_l,n-_l,__VA_ARGS__); }while(0)
+  frame_t wh=row(a,aa,0,0x0A2), g=row(a,aa,0,0x036); double up=-1; int bad=0;
+  if (wh.ok && wh.len>=8){ double s[4]; for (int i=0;i<4;i++) s[i]=(wh.d[2*i] | ((unsigned)(wh.d[2*i+1]&0x3F)<<8))*0.03125;
+    ADD3("; 0x0A2 wheels %.1f/%.1f/%.1f/%.1f km/h (%ld ms old)", s[0],s[1],s[2],s[3], wh.age);
+    for (int i=0;i<4;i++) if (s[i]>=5.0) bad=1;
+    if (bad) ADD3(" (one >= 5)"); }
+  else if (!jnum(j,"UP_MS",&up) || up<10000){ ADD3("; 0x0A2 wheel speeds not seen yet (ndg_canrx up %.0f s, need 10)", up/1000); bad=1; }
+  else if (!bus_alive(a,aa,0)){ ADD3("; 0x0A2 not seen and can0 silent (no frame in %d ms)", FRESH_MS); bad=1; }
+  else ADD3("; 0x0A2 unchanged since ndg_canrx started %.0f s ago (standing)", up/1000);
+  if (g.ok && g.len>=5){ int v=g.d[4]; ADD3("; gear %s", v==0?"P":v==5?"D":v==6?"N":v==7?"R":"?"); }
+  else ADD3("; gear n/a");
+  double v;
+  if (jok(j,"SOC") && jnum(j,"SOC",&v)){ r->soc=v; r->soc_ok=1; }
+  if (jok(j,"AMB") && jnum(j,"AMB",&v)){ r->amb=v; r->amb_ok=1; }
+  if (jok(j,"HEATW") && jnum(j,"HEATW",&v)){ r->heatw=v; r->heat_ok=1; }
+  r->ok=!bad;
+#undef ADD3
+}
 static void interlock(il_t *r){
   memset(r,0,sizeof *r);
   const char *pj=P_CANJSON, *pa=P_CANALL;
   if (dry){ if (getenv("NDG_CANJSON")) pj=getenv("NDG_CANJSON"); if (getenv("NDG_CANALL")) pa=getenv("NDG_CANALL"); }
   long aj=-1, aa=-1; char *j=slurp(pj,&aj), *a=slurp(pa,&aa);
   char *w=r->why; size_t n=sizeof r->why; int bad=0;
-  if (j){ r->fam2d = strstr(j,"\"CARFAM\":\"2D\"")!=NULL; r->inster = is_inster_json(j); r->car3d = !r->inster && is_3d_json(j); }   /* identity: read even if the file is stale (it does not change) */
+  if (j){ r->fam2d = strstr(j,"\"CARFAM\":\"2D\"")!=NULL; r->inster = is_inster_json(j); r->car3d = !r->inster && is_3d_json(j);
+          r->pc3d = !r->inster && pc3d_json(j); }   /* identity: read even if the file is stale (it does not change) */
 #define ADD(...) do{ size_t _l=strlen(w); snprintf(w+_l,n-_l,__VA_ARGS__); }while(0)
   if (j && r->inster && !(is_ax_json(j) && r->fam2d)) ADD("UNTESTED 2D/3DL car, not an Inster (TRY_UNTESTED=1); ");
   if (r->car3d) ADD("3D-High translation (TRY_UNTESTED=1 + TRY_3D_CAN=1; reverse engineered, owner-tested on an IONIQ 6 and an EV6); ");
+  else if (r->pc3d) ADD("3D-High preconditioning only (TRY_UNTESTED=1; heated an EV6's battery, untested on Ioniq 5/6); ");
   if (!j || !a){ ADD("NO-DATA: %s missing (is ndg_canrx running?)", !j?pj:pa); free(j); free(a); return; }
   if (aj>FRESH_MS || aa>FRESH_MS){ ADD("STALE: can.json %ldms canall.json %ldms (>%d)", aj, aa, FRESH_MS); free(j); free(a); return; }
   ADD("files %ld/%ldms", aj, aa); r->fresh=1;
+  if (r->car3d || r->pc3d){ il3d(r,j,a,aa,w,n); free(j); free(a); return; }
   frame_t clu=row(a,aa,1,0x4F1), whl=row(a,aa,1,0x386), tcs=row(a,aa,1,0x394), epb=row(a,aa,1,0x490), g56e=row(a,aa,0,0x56E);
   if (!clu.ok || clu.age>FRESH_MS){ ADD("; CLU11 0x4F1 %s", clu.ok?"stale":"missing"); bad=1; }
   else { unsigned v=clu.d[1] | ((unsigned)(clu.d[2]&1)<<8); ADD("; Vanz %u", v); if (v){ bad=1; ADD("!=0"); } }
@@ -810,7 +851,7 @@ static const char *hide_name(const char *s, char *b){
 static int pc_follow_ok(aanav_t *n, char *why, size_t wn){
   int mode=setting_int("AA_PRECOND",0); aanav_read(n);
   long aj=-1; const char *pj=P_CANJSON; if (dry && getenv("NDG_CANJSON")) pj=getenv("NDG_CANJSON");
-  char *j=slurp(pj,&aj); int fam2d = tx_car_ok(j); char cw[200]; snprintf(cw,sizeof cw,"%s",carword(j)); free(j);
+  char *j=slurp(pj,&aj); int fam2d = tx_car_ok(j) || pc3d_json(j); char cw[200]; snprintf(cw,sizeof cw,"%s",carword(j)); free(j);
   int fresh = n->ok_rec && n->age>=-1000 && n->age<=FOLLOW_STALE_MS;
   pc_tgt_t t; pc_target(n,mode,&t);
   int dest = n->dest_m>=0 && (n->eta_s>=0 || n->eta_hh>=0);
@@ -929,6 +970,8 @@ static int tx(uint16_t id, const uint8_t d[8], const char *what, int need_il){
   if ((id==ID_HUDLIST||id==ID_PATTERN||id==ID_RSTART) && !g_follow){ logf_("REFUSED id=0x%03X [%s] %s: 3D-High nav-follow frame, nav-follow only",id,hx,what); return 3; }
   il_t il; interlock(&il); snprintf(il_last,sizeof il_last,"%s",il.why);
   int cls = il.car3d && force_classic() && id!=ID_PCST && id!=ID_PCDT;   /* AA_TBT_FORCE_CLASSIC: this frame goes out untranslated */
+  int t3 = il.car3d || (il.pc3d && (id==ID_PCST||id==ID_PCDT));         /* translated for 3D-High (precond: TRY_UNTESTED alone) */
+  if (il.pc3d && !il.car3d && !t3 && inster_id(id)){ logf_("REFUSED id=0x%03X [%s] %s: 3D-High car with TRY_UNTESTED=1 only: preconditioning (0x227/0x558) may go, cluster frames also need TRY_3D_CAN=1",id,hx,what); write_status(il.why); return 3; }
   if ((id==ID_CLUSTER||id==ID_ICON) && il.fresh && !il.fam2d && !il.car3d){ logf_("REFUSED id=0x%03X [%s] %s: Ioniq 5 test ID: needs a 3D-High car and both opt-ins (TRY_UNTESTED=1 + TRY_3D_CAN=1)",id,hx,what); write_status(il.why); return 3; }
   if ((id==ID_CLUSTER||id==ID_ICON) && il.fam2d){ logf_("REFUSED id=0x%03X [%s] %s: Ioniq 5 test ID on an Inster (CARFAM 2D): 0x4E8 is the Inster's live radio-text ID, 0x4CC unknown here",id,hx,what); write_status(il.why); return 3; }
   if ((id==ID_HUDLIST||id==ID_PATTERN||id==ID_RSTART) && (il.fam2d || !il.car3d)){ logf_("REFUSED id=0x%03X [%s] %s: 3D-High only (ndg_canrx does not report an opted-in 3D-High car)",id,hx,what); write_status(il.why); return 3; }
@@ -938,15 +981,15 @@ static int tx(uint16_t id, const uint8_t d[8], const char *what, int need_il){
     snprintf(g_follow_why,sizeof g_follow_why,"%s%s",need_il?"":"[exempt clear] ",fw); snprintf(il.why,sizeof il.why,"%s",g_follow_why); }
   else if (g_ptimer){
     if (!(id==ID_PCST||id==ID_PCDT)){ logf_("REFUSED id=0x%03X [%s] %s: precond-timer may only send 0x227/0x558",id,hx,what); return 3; }
-    if (need_il && !(il.fresh && (il.inster || il.car3d))){ logf_("REFUSED id=0x%03X [%s] %s: TIMER interlock: %s%s",id,hx,what,il.inster?"":(il.fam2d?"not an Inster (CARCODE != AX) and TRY_UNTESTED is off; ":"not CARFAM 2D; "),il.why); write_status(il.why); return 4; }
+    if (need_il && !(il.fresh && (il.inster || t3))){ logf_("REFUSED id=0x%03X [%s] %s: TIMER interlock: %s%s",id,hx,what,il.inster?"":(il.fam2d?"not an Inster (CARCODE != AX) and TRY_UNTESTED is off; ":"not CARFAM 2D; "),il.why); write_status(il.why); return 4; }
     char tw[700]; snprintf(tw,sizeof tw,"%s | %s",need_il?"data fresh, 2D, moving allowed":"[exempt cancel]",il.why); snprintf(il.why,sizeof il.why,"%s",tw); }
   else if (need_il && !il.ok){ logf_("REFUSED id=0x%03X [%s] %s: NOT PARKED/DATA: %s",id,hx,what,il.why); write_status(il.why); return 4; }
-  if (inster_id(id) && !il.inster && !il.car3d){ logf_("REFUSED id=0x%03X [%s] %s: Inster-only frame and ndg_canrx does not report %s",id,hx,what,il.fam2d?"CARCODE AX (a 2D car that is not an Inster; TRY_UNTESTED=1 lets its owner try)":"CARFAM 2D + CARCODE AX"); write_status(il.why); return 3; }
+  if (inster_id(id) && !il.inster && !t3){ logf_("REFUSED id=0x%03X [%s] %s: Inster-only frame and ndg_canrx does not report %s",id,hx,what,il.fam2d?"CARCODE AX (a 2D car that is not an Inster; TRY_UNTESTED=1 lets its owner try)":"CARFAM 2D + CARCODE AX"); write_status(il.why); return 3; }
   if (il.car3d && !cls && id==ID_LIST2){ logf_("3D-THEORY 0x3CA [%s] %s: not sent on 3D-High (AppNavi's canDBGen>=2 branch sends the list as one 0x63E, from 0x507)",hx,what); return 0; }
   rate_wait(id);
   { int k=idx_of(id); if (k>=0) last_id[k]=mono_ms(); }
   uint16_t wid=id; uint8_t w[8]; memcpy(w,d,8);
-  if (il.car3d && inster_id(id) && !cls){ wid=to3g(id,d,w);
+  if (t3 && inster_id(id) && !cls){ wid=to3g(id,d,w);
     if (!wid){ logf_("REFUSED id=0x%03X [%s] %s: no 3D-High translation for this ID",id,hx,what); return 3; }
     snprintf(hx,sizeof hx,"%02X %02X %02X %02X %02X %02X %02X %02X",w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7]);
     logf_("3D-THEORY 0x%03X -> 0x%03X [%s] (AppNavi canDBGen>=2 layout)",id,wid,hx); }
@@ -1146,6 +1189,7 @@ static const char *RB_NAME[12]={"straight on","slight right","","right","sharp r
 /* nav-follow, per cycle: 1 = the car is an opted-in 3D-High car (the 3D-High frames below apply), and AA_TBT_DEST there */
 static int g_fam3d = 0, g_dest3d = 0;
 static int g_cls3d = 0;   /* 3D-High car with AA_TBT_FORCE_CLASSIC=1: g_fam3d is 0 (2D frame set), the route state 0x0C7 stays */
+static int g_pc3d = 0;    /* 3D-High car with TRY_UNTESTED=1 but not TRY_3D_CAN: preconditioning (0x0C7 / 0x4ED) only */
 static int aa_arrow(const aanav_t *n, int rb_on, int appnavi, arrow_t *a){
   memset(a,0,sizeof *a);
   /* 3D-High (Oldcustard 4c6bbc0, AA_TBT_DEST=1): AA destination steps (39 ahead, 40 straight, 41 left, 42 right) -> AppNavi's
@@ -1429,7 +1473,8 @@ static void navi_mute(int on){
   else if (g_mute_on){ unlink(P_NAVIMUTE); g_mute_on=0; logf_("nav-follow: AppNavi's cluster frames unmuted"); } }
 /* the frame the capture sees for our Inster frame on this car (3D-High: to3g's wire frame), its ID and capture file */
 static uint16_t wire_of(uint16_t id, const uint8_t c[8], uint8_t o[8]){
-  memcpy(o,c,8); if (!g_fam3d) return id;
+  memcpy(o,c,8);   /* preconditioning goes out translated on every 3D-High car that may send it (also FORCE_CLASSIC / pc3d) */
+  if (!g_fam3d && !((id==ID_PCST||id==ID_PCDT) && (g_cls3d || g_pc3d))) return id;
   uint8_t sv=g_3d_dir; uint16_t w=to3g(id,c,o); g_3d_dir=sv; return w ? w : id; }
 static const char *hu_lo(uint16_t wid){ static char b[4]; snprintf(b,sizeof b,"%02x",wid&0xFF); return b; }
 /* another app sent its own frame for our <id> (or its 3D-High twin) after <since> and it differs from ours -> 1 */
@@ -1561,7 +1606,7 @@ static int nav_follow(int for_s){
   while (!g_stop && (for_s<=0 || mono_ms()-t0 < for_s*1000L)){
     long cyc=mono_ms(); aanav_t n; char why[400]; int ok=follow_ok(&n,why,sizeof why);
     { il_t fi; interlock(&fi); int c3 = fi.car3d && !fi.fam2d && force_classic(), was = g_fam3d+2*g_cls3d;
-      g_cls3d = c3; g_fam3d = fi.car3d && !fi.fam2d && !c3; g_dest3d = g_fam3d && setting_int("AA_TBT_DEST",1)==1;
+      g_cls3d = c3; g_fam3d = fi.car3d && !fi.fam2d && !c3; g_pc3d = !fi.car3d && fi.pc3d; g_dest3d = g_fam3d && setting_int("AA_TBT_DEST",1)==1;
       if (was!=g_fam3d+2*g_cls3d && showing){             /* frame set switched live (AA_TBT_FORCE_CLASSIC): re-send everything */
         if (g_cls3d) clear3d_extras();                     /* the 3D-only card / HUD list / pattern have no classic twin */
         memset(l115,0,8); memset(l123,0,8); memset(l1E7,0,8); lst[0]=0; ldn[0]=0; sm.have=0; }
