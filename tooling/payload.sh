@@ -42,17 +42,24 @@ if [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_SWITCHED:-0}" != 1 ] && [ -f "$HERE/ndg-s
   fi
 fi
 ts(){ date +%H:%M:%S 2>/dev/null || cut -d. -f1 /proc/uptime; }
-# ---- EARLY single-instance guard for a FRESH plug (before any expensive bring-up). On slower head units (e.g. fw 240710,
-# issue #3) SINON fires payload.sh many times in quick succession; copying the build to RAM takes a few seconds, so the
-# PID lock far below (it only guards the slow recon/Wi-Fi sections) is reached too late and 10+ runners/CAN decoders/hub
-# binds pile up. This atomic mkdir lock stops that at the very top. It engages ONLY on a brand-new plug: the same session
-# re-entering payload.sh (RAM stage NDG_RT=1 keeps the SAME pid across exec; build switch NDG_SWITCHED=1; recon sub-run
-# NDG_RECON_ONLY=1) is NOT a new plug and passes straight through. A dead/stale holder is stolen so a reboot can't wedge it.
+# ---- EARLY single-instance guard for a FRESH plug (before any expensive bring-up). On the reporter's car the launcher
+# (usb2root; issue #3) fires payload.sh many times in quick succession; copying the build to RAM takes a few seconds, so
+# the PID lock far below (it only guards the slow recon/Wi-Fi sections) is reached too late and 10+ runners/CAN decoders/
+# hub binds pile up. This atomic mkdir lock stops that at the very top. It engages ONLY on a brand-new plug: the same
+# session re-entering payload.sh (RAM stage NDG_RT=1 keeps the SAME pid across exec; build switch NDG_SWITCHED=1; recon
+# sub-run NDG_RECON_ONLY=1) is NOT a new plug and passes straight through. A dead/stale holder is stolen so a reboot can't
+# wedge it. mkdir is atomic, but writing the holder pid is a SEPARATE step: a duplicate that catches the lock dir during
+# that window reads an EMPTY pid. It must WAIT for the winner to finish setup, never read the empty window as "stale" and
+# steal -- that race (empty pid -> rm -rf -> both proceed) let two full bring-ups through (reproduced 40/40 under load).
 if [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_SWITCHED:-0}" != 1 ] && [ "${NDG_RECON_ONLY:-0}" != 1 ]; then
-  NDG_PLUGLOCK=/tmp/.ndg_plug.lock
+  NDG_PLUGLOCK=/tmp/.ndg_plug.lock; _w=0
   while ! mkdir "$NDG_PLUGLOCK" 2>/dev/null; do
     _hp=$(cat "$NDG_PLUGLOCK/pid" 2>/dev/null)
-    if [ -n "$_hp" ] && [ "$_hp" != "$$" ] && [ -d "/proc/$_hp" ] && tr '\0' ' ' <"/proc/$_hp/cmdline" 2>/dev/null | grep -q payload.sh; then
+    if [ -z "$_hp" ]; then   # dir exists, pid not written yet: winner is mid-setup. Wait and retry; do NOT steal.
+      _w=$((_w+1)); [ "$_w" -ge 50 ] && { rm -rf "$NDG_PLUGLOCK" 2>/dev/null; _w=0; }   # ~5s w/ no pid = winner died; steal
+      sleep 0.1 2>/dev/null || sleep 1; continue
+    fi
+    if [ "$_hp" != "$$" ] && [ -d "/proc/$_hp" ] && tr '\0' ' ' <"/proc/$_hp/cmdline" 2>/dev/null | grep -q payload.sh; then
       exit 0   # another fresh plug is already bringing the session up; this duplicate trigger does nothing
     fi
     rm -rf "$NDG_PLUGLOCK" 2>/dev/null   # stale (holder gone / not a payload.sh): steal it and retry
@@ -61,6 +68,40 @@ if [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_SWITCHED:-0}" != 1 ] && [ "${NDG_RECON_ON
   # The RAM stage runs under the SAME pid (exec), so the lock stays valid across the handoff. Release it when this
   # first-stage process actually exits (it does NOT exit on the exec into RAM); a reboot clears /tmp regardless.
   trap '[ "$(cat "$NDG_PLUGLOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$NDG_PLUGLOCK"' EXIT
+  # ---- ALREADY-UP guard: the plug lock stops a concurrent BURST, but a launcher can also re-fire payload.sh minutes
+  # later, after a session is fully up (runner alive). Without this, the lock's dead-holder path would let that re-fire
+  # redo the whole expensive bring-up (CAN decoder, AA arming, recon). If a full session is already up on THIS stick,
+  # skip and exit. Gates: same stick still mounted (nousb absent + mount path + mount ID unchanged), runner process
+  # alive, and its log reached runner start. NDG_FORCE=1 overrides. A partial earlier run (died in recon, after the
+  # runner/decoder/AA/hub were up) still counts as up - those are the user-facing parts; only the non-essential tail is lost.
+  _mid(){ awk -v m="$1" '$5==m {id=$1} END{print id}' /proc/self/mountinfo 2>/dev/null; }   # mount ID of STICK_MNT (per mount ns; single ns here)
+  _ss=$(cat /tmp/.ndg_session_dir 2>/dev/null); _rp=$(cat /tmp/.ndg_runner.pid 2>/dev/null)
+  _cur_mid=$(_mid "$STICK_MNT"); _old_mid=$(cat /tmp/.ndg_stick_mntid 2>/dev/null)
+  _mid_ok=1
+  if [ -n "$_cur_mid" ] && [ -n "$_old_mid" ] && [ "$_cur_mid" != "$_old_mid" ]; then
+    _mid_ok=0   # stick was remounted (replug the unplug watcher missed): a NEW mount ID -> treat as a fresh plug, bring up
+  fi
+  _runner_ok=0
+  if [ -n "$_rp" ] && [ -d "/proc/$_rp" ]; then
+    case "$(tr '\0' ' ' 2>/dev/null <"/proc/$_rp/cmdline")" in *ndg_runner*) _runner_ok=1;; esac
+  fi
+  _log_ok=0
+  if [ -n "$_ss" ] && [ -f "$_ss/session.log" ]; then
+    case "$_ss" in
+      "$HERE"/logs/*|/tmp/.ndg_nolog/logs/*)   # /tmp dir is wiped on reboot, so this can never match a pre-reboot log
+        grep -qE '^===== STATUS|runner started' "$_ss/session.log" 2>/dev/null && _log_ok=1 ;;
+    esac
+  fi
+  if [ "${NDG_FORCE:-0}" != 1 ] && [ ! -f /tmp/.ndg_nousb ] \
+     && [ "$(cat /tmp/.ndg_stick_mnt 2>/dev/null)" = "$STICK_MNT" ] \
+     && [ "$_mid_ok" = 1 ] && [ "$_runner_ok" = 1 ] && [ "$_log_ok" = 1 ]; then
+    echo "@ $(cut -d' ' -f1 /proc/uptime 2>/dev/null) launcher re-ran payload.sh (${NDG_LAUNCHER:-?}): session already up (runner pid $_rp) -> skipped, nothing restarted" >>"$_ss/session.log" 2>/dev/null
+    # usb2root's ndg_start() backgrounds payload.sh (setsid ... &) and returns, and SINON serializes, so this process
+    # holds no launcher slot open: once a full session is confirmed up, release the lock and exit. NO idle loop - idling
+    # here keeps nothing alive and would leak one sleeper per re-fire on a flaky launcher.
+    rm -rf "$NDG_PLUGLOCK" 2>/dev/null; trap - EXIT
+    exit 0
+  fi
 fi
 if [ "${NDG_RT:-0}" = 1 ]; then   # second stage (from RAM): same session, same folder, nothing re-created
   TS=$NDG_TS; SUBRUN=0; W=/tmp/.ndg; OUT="$HERE/logs/$TS"; L="$OUT/session.log"; SYNCPID=${NDG_SYNCPID:-}
@@ -104,6 +145,7 @@ stamp "payload start (launcher: ${NDG_LAUNCHER:-sinon?})"   # SCOURGE/usb2root s
 ( while :; do sleep 5; sync -f "$OUT" 2>/dev/null || sync 2>/dev/null; done ) & SYNCPID=$!
 # a new plug: the stick is back (logging on again); where modules find the stick and how to tell it is still there
 rm -f /tmp/.ndg_nousb; echo "$HERE" > /tmp/.ndg_stick_dir; echo "$STICK_MNT" > /tmp/.ndg_stick_mnt
+awk -v m="$STICK_MNT" '$5==m {id=$1} END{print id}' /proc/self/mountinfo 2>/dev/null > /tmp/.ndg_stick_mntid   # this plug's mount ID (the already-up guard compares against it)
 fi
 # The car's busybox has NO `timeout` applet -> a no-op fallback would make EVERY T call un-capped, so one
 # blocking command (e.g. dbus-send --print-reply to a non-answering dest) stalls the whole payload. Shell watchdog instead.
