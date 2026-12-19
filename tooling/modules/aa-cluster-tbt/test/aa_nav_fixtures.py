@@ -62,6 +62,8 @@ CASES = [  # (name, type, body, rc, expected subset of the JSON record)
                                   dict(ndest=3, dests="Tesco Town | IONITY Testvale | Home", dchg="7/34999/-1|180/33744/-1|-", next_charger=0)),
  ("3 stops, 0x8007 only the next",0x8007, ld(1, ld(1, vi(1,500))) + ld(2, ld(1, vi(1,21000)) + ld(2,'12:10') + vi(3,1200)), 0,
                                   dict(dest_m=21000, dest_name="Tesco Town", dest_kind="next stop", eta_hhmm="12:10", next_m=21000)),
+ ("status REROUTING keeps route", 0x8003, vi(1, 3), 0, dict(active=1, rr=1, dest_m=21000, dest_name="Tesco Town", eta_hhmm="12:10")),
+ ("status ACTIVE after reroute", 0x8003, vi(1, 1), 0, dict(active=1, rr=1, dest_m=21000)),
  ("status INACTIVE clears",      0x8003, vi(1, 2), 0, dict(active=0, mv=-1, road="", dest_m=-1, dest_name="", distance_m=-1, eta_hhmm="", angle=-1, disp_e3=-1)),
  ("status value 9 dropped",      0x8003, vi(1, 9), -1, dict(active=0)),
  ("not a nav message",           0x8001, b"", 1, dict(active=0)),

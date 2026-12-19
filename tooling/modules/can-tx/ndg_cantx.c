@@ -165,6 +165,7 @@ static const uint8_t PC_DT_INV[8]  = {0xFF,0x00,0x00,0x00,0x00,0xFF,0xFF,0xF8};
 #define ID_ICON    0x4CC
 static const uint8_t ICON_REQ[8]   = {0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
 static const uint8_t HUD_CLEAR[8]  = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x00,0x00};   /* 0x63E HUD-distance clear (Fidel10/factory) */
+static const uint8_t HUD_REROUTE[8]= {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};   /* 0x63E all FF: AppNavi sends it while it recalculates (20261218-233210, HUD throbber) */
 /* neutral 0x4E8: tenths 0 / unit m, value 0, flag F (none) -- Fidel10/WiCAN layout */
 static const uint8_t CLUSTER_CLEAR[8] = {0x00,0x00,0x00,0x00,0x00,0x00,0x0F,0x00};
 #define GAP_ANY_MS   40      /* >= 40 ms between any two frames */
@@ -329,9 +330,12 @@ static int payload_ok(uint16_t id, const uint8_t d[8], const char **why){
   if (id==ID_PCDT){
     if (d[0]!=0xFF||d[1]||d[2]||d[3]||d[4]||(d[7]&7)){ *why="0x558 must be FF 00 00 00 00 D>>3 .. (AppNavi layout)"; return 0; }
     return 1; }
-  if (id==ID_HUDDIST){   /* 3D-High windshield HUD turn distance (AA_TBT_HUD opt-in). Factory capture 064143 near form: 00 82 <dist LE> 34 00 14 00; clear = FF.. 00 00 */
-    if (!memcmp(d,HUD_CLEAR,8)) return 1;
-    if (d[0]!=0x00||d[1]!=0x82||d[4]!=0x34||d[5]!=0x00||d[6]!=0x14||d[7]!=0x00){ *why="0x63E must be 00 82 dist_lo dist_hi 34 00 14 00 (bytes 2-3 = metres LE) or the clear FF FF FF FF FF FF 00 00"; return 0; }
+  if (id==ID_HUDDIST){   /* 3D-High windshield HUD turn distance (AA_TBT_HUD opt-in). Factory capture 064143 near form: 00 82 <dist LE> 34 00 14 00; clear = FF.. 00 00.
+                            Byte 0 = tenth<<4 | unit (0 = metres, 1 = km; AppNavi 20261218-233210: 11 03 08 00 = 8.1 km, 00 03 84 03 = 900 m) */
+    if (!memcmp(d,HUD_CLEAR,8) || !memcmp(d,HUD_REROUTE,8)) return 1;
+    int km = (d[0]&0x0F)==1;
+    if (!(d[0]==0x00 || (km && (d[0]>>4)<=9))||d[1]!=0x82||d[4]!=0x34||d[5]!=0x00||d[6]!=0x14||d[7]!=0x00
+        || (km && (d[2]|(d[3]<<8))>999)){ *why="0x63E must be 00 82 dist_lo dist_hi 34 00 14 00 (metres LE), [tenth<<4|1] 82 km_lo km_hi 34 00 14 00 (km <= 999.9) or the clear FF FF FF FF FF FF 00 00"; return 0; }
     return 1; }
   *why="ID not allowed"; return 0; }
 /* ISO-TP 0x49B text: F0 + UTF-16LE + 00 00 (street) or F4 00 + UTF-16LE + 00 00 (destination); <= 80 bytes */
@@ -519,7 +523,7 @@ static int take_lock(void){
 
 /* ------------------------------------------------------------------ nav-follow interlock (AA record + setting + 2D) */
 typedef struct { int ok_rec; int active; int mv; long dist, dest_m, eta_s, age; int eta_hh, eta_mm; char road[100], dest_name[100];
-                 int side, angle, disp_unit; long disp_e3; int ndest; long next_m; char dests[220], wps[220], dchg[170], dest_kind[16]; } aanav_t;
+                 int side, angle, disp_unit; long disp_e3, rr; int ndest; long next_m; char dests[220], wps[220], dchg[170], dest_kind[16]; } aanav_t;
 /* "KEY":"string" with \" \\ \uXXXX unescaped to UTF-8 */
 static int jstr(const char *j, const char *key, char *out, size_t cap){
   char pat[64]; snprintf(pat,sizeof pat,"\"%s\":\"",key); const char *p=j; out[0]=0;
@@ -625,7 +629,7 @@ static int pc_follow_ok(aanav_t *n, char *why, size_t wn){
            dest?"known":"UNKNOWN", tg, cw);
   return (mode==1||mode==2) && t.idx>=0 && t.ok && !t.ac_only && fresh && n->active && fam2d; }
 static void aanav_read(aanav_t *n){
-  memset(n,0,sizeof *n); n->mv=-1; n->dist=n->dest_m=n->eta_s=-1; n->eta_hh=n->eta_mm=-1; n->age=-1; n->angle=-1; n->disp_unit=-1; n->disp_e3=-1;
+  memset(n,0,sizeof *n); n->mv=-1; n->dist=n->dest_m=n->eta_s=-1; n->eta_hh=n->eta_mm=-1; n->age=-1; n->angle=-1; n->disp_unit=-1; n->disp_e3=-1; n->rr=-1;
   const char *pn=P_AANAV; if (dry && getenv("NDG_AANAV")) pn=getenv("NDG_AANAV");
   long fa; char *j=slurp(pn,&fa); if (!j) return;
   double seq=-1, end=-2, M=-1, v;
@@ -643,6 +647,7 @@ static void aanav_read(aanav_t *n){
     if (jnum(j,"disp_unit",&v) && v>=1 && v<=7) n->disp_unit=(int)v;
     { char sd[8]; if (jstr(j,"turn_side",sd,sizeof sd)) n->side = sd[0]=='L'?1 : sd[0]=='R'?2 : 0; }
     if (jnum(j,"ndest",&v) && v>=0 && v<100) n->ndest=(int)v;
+    if (jnum(j,"rr",&v) && v>=0 && v<1e9) n->rr=(long)v;   /* REROUTING count (absent in older shims) */
     n->next_m=-1; if (jnum(j,"next_m",&v) && v>=0) n->next_m=(long)v;
     if (!jstr(j,"dests",n->dests,sizeof n->dests)) n->dests[0]=0;
     if (!jstr(j,"wps",n->wps,sizeof n->wps)) n->wps[0]=0;
@@ -863,10 +868,10 @@ static int phone_disp(const aanav_t *n, unsigned long *whole, unsigned *unit, un
 static void own_disp(unsigned long meters, unsigned long *whole, unsigned *unit, unsigned *tenth){
   if (meters > 900){ *unit=1; *whole=meters/1000; *tenth=(unsigned)((meters%1000)/100); if (*whole>999){ *whole=999; *tenth=9; } }
   else { *unit=0; *whole = meters<300 ? (meters+5)/10*10 : (meters+25)/50*50; *tenth=0; } }   /* metres in Maps' steps (on-car 20261218: 10 m below 300, 50 m from 300) */
-/* 3D-High windshield HUD distance (0x63E bytes 2-3, metres only - the frame has no unit). Factory nav (captures 064143,
-   20261213-214131): metres in display steps, and NO 0x63E at all while the turn is >= 1 km (0x4CC carries the km; 0x63E
-   starts at 900 m). On-car 20261218: sending raw metres >= 1000 made the HUD drop the distance text (arrow only), and
-   raw metres (e.g. 739) looked odd. So: the metres the cluster shows (Maps' own rounded value), and >= 1 km -> -1. */
+/* 3D-High windshield HUD distance (0x63E bytes 2-3). Byte 0 is the unit: 0 = metres, tenth<<4|1 = km (AppNavi on-car
+   20261218-233210 sends 8.1 .. 1.0 km that way, then metres from 900 m; the HUD shows "2.1 km"). On-car 20261218: raw
+   metres >= 1000 made the HUD drop the distance text (arrow only). So: the metres the cluster shows (Maps' own rounded
+   value), and >= 1 km -> -1 (the caller then sends the km form, AA_TBT_HUD_FAR=3, default). */
 static long hud_metres(unsigned long whole, unsigned unit){ return (!unit && whole<1000) ? (long)whole : -1; }
 static void follow_frames(const arrow_t *a, int near, unsigned long held_m, unsigned long whole, unsigned unit, unsigned tenth, uint8_t f115[8], uint8_t f123[8]){
   memset(f115,0,8); memset(f123,0,8);
@@ -991,6 +996,7 @@ static int nav_follow(int for_s){
   uint8_t l115[8]={0}, l123[8]={0}, l1E7[8]={0}; char lst[100]="", ldn[100]="", lastwhy[400]="";
   long w115=0, w1E7=0; int over_log=0;                  /* wall time of our last 0x115 / 0x1E7; overwrite log budget */
   long thud=-100000; uint8_t lhud[8]={0};               /* AA_TBT_HUD: last 0x63E HUD-distance frame + when */
+  long lrr=-1, rr_until=-1;                             /* AA_TBT_HUD_REROUTE: last REROUTING count seen, hold end (mono ms) */
   smooth_t sm; memset(&sm,0,sizeof sm); long t_arrow=-100000, tstat=-100000; int arrow_up=0, holdlog=0, destlog=0;
   char lsum[200]=""; int pcbusy=0;
   while (!g_stop && (for_s<=0 || mono_ms()-t0 < for_s*1000L)){
@@ -1078,13 +1084,19 @@ static int nav_follow(int for_s){
         if (!r) r=tx(ID_BAR,f123,"nav-follow bar",1);
         if (!r){ memcpy(l115,f115,8); memcpy(l123,f123,8); t115=cyc; w115=wall_ms(); showing=1; sent=1; snprintf(g_state,sizeof g_state,"following: %.80s",w); } }
       if (showing && setting_int("AA_TBT_HUD",0)){   /* 3D-High windshield HUD (opt-in): turn distance 0x63E (tx() refuses it on non-3D cars) */
-        /* AA_TBT_HUD_FAR (turn >= 1 km): 0 = as the factory nav, send no 0x63E (default); 1 = send the HUD clear;
-           2 = raw metres (the 20261218 behaviour: arrow only, no text) */
-        uint8_t fh[8]; int hsend=1; long hm = (arrow_up && sm.have && sm.dvalid) ? hud_metres(sm.dw,sm.du) : -2;
-        if (hm==-1){ int far_mode=setting_int("AA_TBT_HUD_FAR",0);
-          if (far_mode==2) hm=(long)(sm.h<65000?sm.h:65000); else if (far_mode==1) hm=-2; else hsend=0; }
-        if (hm>=0){ unsigned long m=(unsigned long)hm; fh[0]=0x00; fh[1]=0x82; fh[2]=(uint8_t)(m&0xFF); fh[3]=(uint8_t)((m>>8)&0xFF); fh[4]=0x34; fh[5]=0x00; fh[6]=0x14; fh[7]=0x00; }
+        /* AA_TBT_HUD_FAR (turn >= 1 km): 3 = km with one decimal, as the factory nav (default); 0 = send no 0x63E;
+           1 = send the HUD clear; 2 = raw metres (the 20261218 behaviour: arrow only, no text) */
+        if (n.rr>=0){ if (lrr>=0 && n.rr>lrr){ int rs=setting_int("AA_TBT_HUD_REROUTE",3); if (rs>0 && rs<=10){ rr_until=cyc+rs*1000L; logf_("nav-follow: phone is re-routing (REROUTING #%ld) - HUD reroute frame for %d s",n.rr,rs); } }
+                      lrr=n.rr; }
+        uint8_t fh[8]; int hsend=1, hkm=0; unsigned long kw=0; unsigned kt=0; long hm = (arrow_up && sm.have && sm.dvalid) ? hud_metres(sm.dw,sm.du) : -2;
+        if (hm==-1){ int far_mode=setting_int("AA_TBT_HUD_FAR",3);
+          if (far_mode==3 && sm.du==1 && sm.dw<=999){ hkm=1; kw=sm.dw; kt=sm.dt<=9?sm.dt:9; }
+          else if (far_mode==3 && sm.du==0 && sm.dw>=1000 && sm.dw<1000000){ hkm=1; kw=sm.dw/1000; kt=(unsigned)((sm.dw%1000)/100); if (kw>999){ kw=999; kt=9; } }
+          else if (far_mode==2) hm=(long)(sm.h<65000?sm.h:65000); else if (far_mode==1||far_mode==3) hm=-2; else hsend=0; }
+        if (hkm){ fh[0]=(uint8_t)((kt<<4)|1); fh[1]=0x82; fh[2]=(uint8_t)(kw&0xFF); fh[3]=(uint8_t)((kw>>8)&0xFF); fh[4]=0x34; fh[5]=0x00; fh[6]=0x14; fh[7]=0x00; }
+        else if (hm>=0){ unsigned long m=(unsigned long)hm; fh[0]=0x00; fh[1]=0x82; fh[2]=(uint8_t)(m&0xFF); fh[3]=(uint8_t)((m>>8)&0xFF); fh[4]=0x34; fh[5]=0x00; fh[6]=0x14; fh[7]=0x00; }
         else memcpy(fh,HUD_CLEAR,8);
+        if (rr_until>=0 && cyc<rr_until){ memcpy(fh,HUD_REROUTE,8); hsend=1; } else rr_until=-1;
         if (hsend && (memcmp(fh,lhud,8) || cyc-thud>=1000)){ if (!tx(ID_HUDDIST,fh,"HUD turn distance (0x63E)",1)){ memcpy(lhud,fh,8); thud=cyc; } }
         else if (!hsend) memset(lhud,0,8); }   /* back under 1 km: the first metres frame goes out at once */
       if (showing && n.dest_m>=0 && (n.eta_hh>=0 || n.eta_s>=0)){

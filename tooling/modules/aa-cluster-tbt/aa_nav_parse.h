@@ -6,7 +6,7 @@
  *
  * Messages (channel = the factory NavigationStatusEndpoint; ids from NavigationStatusEndpoint::routeMessage @0xe5510,
  * field numbers from libreceiver-lib's own k*FieldNumber constants, 260128):
- *   0x8003 NavigationStatus            1 status (0 UNAVAILABLE, 1 ACTIVE, 2 INACTIVE)
+ *   0x8003 NavigationStatus            1 status (0 UNAVAILABLE, 1 ACTIVE, 2 INACTIVE, 3 REROUTING: counted, route kept)
  *   0x8004 NavigationNextTurnEvent     1 road (string) 2 turn_side (1 LEFT 2 RIGHT 3 UNSPECIFIED) 3 event (NextTurnEnum)
  *                                      4 image (bytes, ignored) 5 turn_number 6 turn_angle
  *   0x8005 NavigationNextTurnDistanceEvent 1 distance_meters 2 time_to_turn_seconds 3 display_distance_e3 4 display_unit
@@ -72,6 +72,8 @@ typedef struct {
   int  aap_major, aap_minor; /* AA protocol version the phone answered with (set by the shim), -1 unknown */
   unsigned long n[5];     /* messages accepted per type 0x8003..0x8007 */
   unsigned long bad;      /* messages dropped (malformed) */
+  unsigned long reroutes; /* NavigationStatus 3 (REROUTING) seen: Maps sends 3 then 1 ~0.5 s later (logs 20261217); the
+                             route is kept, CANService shows the HUD's reroute frame on every increase */
   unsigned long seq;      /* bumped on every accepted message */
 } nav_state_t;
 
@@ -157,7 +159,8 @@ static int64_t sx64(uint64_t v){ return (int64_t)v; }
 static int nav_msg_status(nav_state_t *s, pb_t b){
   int f,w; uint64_t v=0; pb_t sub; int r; long st=-1;
   while ((r=pb_next(&b,&f,&w,&v,&sub))>0) if (f==1 && w==0) st=(long)v;
-  if (r<0 || st<0 || st>2) return -1;
+  if (r<0 || st<0 || st>3) return -1;
+  if (st==3){ s->reroutes++; return 0; }   /* REROUTING: Maps follows with status 1 + the new steps; nothing is cleared */
   int was=s->active; s->active = st==1;
   if (!s->active) nav_reset_route(s);
   else if (was!=1) nav_reset_route(s);   /* a new route starts clean */
@@ -382,8 +385,8 @@ static int nav_json(const nav_state_t *s, char *o, size_t cap, unsigned long rec
     "\"distance_m\":%ld,\"step_s\":%ld,\"road\":\"%s\",\"dest_m\":%ld,\"eta_s\":%ld,\"eta_hhmm\":\"%s\",\"dest_name\":\"%s\","
     "\"fmt\":%d,\"ev\":%d,\"rich\":%d,\"angle\":%d,\"exit\":%d,\"disp_e3\":%ld,\"disp_unit\":%d,"
     "\"cue\":\"%s\",\"lanes\":\"%s\",\"ndest\":%d,\"next_m\":%ld,\"dests\":\"%s\",\"wps\":\"%s\",\"dchg\":\"%s\",\"next_charger\":%d,\"dest_kind\":\"%s\",\"aap\":\"%d.%d\","
-    "\"msg_age_ms\":%ld,\"n\":[%lu,%lu,%lu,%lu,%lu],\"bad\":%lu,\"end\":%lu}\n",
+    "\"msg_age_ms\":%ld,\"n\":[%lu,%lu,%lu,%lu,%lu],\"bad\":%lu,\"rr\":%lu,\"end\":%lu}\n",
     rec, wall_ms, mono_ms, gen, link, s->active==1, s->mv, nav_type_name(s->mv), s->side==1?"L":s->side==2?"R":"",
     s->dist_m, s->step_s, road, s->dest_m, s->eta_s, eta, dn,
-    s->fmt, s->ev, s->rich, s->angle, s->exit_no, s->disp_e3, s->disp_unit, cue, ln, s->ndest, s->next_m, ds, wp, s->dchg, s->next_chg, s->dest_kind, s->aap_major, s->aap_minor, msg_age_ms, s->n[0],s->n[1],s->n[2],s->n[3],s->n[4], s->bad, rec); }
+    s->fmt, s->ev, s->rich, s->angle, s->exit_no, s->disp_e3, s->disp_unit, cue, ln, s->ndest, s->next_m, ds, wp, s->dchg, s->next_chg, s->dest_kind, s->aap_major, s->aap_minor, msg_age_ms, s->n[0],s->n[1],s->n[2],s->n[3],s->n[4], s->bad, s->reroutes, rec); }
 #endif

@@ -43,6 +43,10 @@ echo "  PASS: built binary refuses 0x0C7/0x4ED/0x0E8/0x4A2/0x49B(as plain frame)
 for t in "0x227 FF FF FF F7 FF 03 FF FF" "0x227 00 00 00 40 03 00 00 00" "0x115 99 00 00 0C 00 64 00 00" "0x115 C2 00 00 0C 00 64 00 00" "0x115 43 00 00 18 00 64 00 00" "0x123 00 00 00 00 FF FF 00 C8" "0x123 00 00 00 00 FF FF 00 58" "0x1E7 13 12 2E 00 00 08 00 00" "0x558 FF 00 00 00 00 03 20 91"; do
   NDG_CANALL=/nonexistent NDG_CANJSON=/nonexistent "$OUT/CANService" --dry-run send $t >/dev/null 2>&1 && r=0 || r=$?
   [ $r = 8 ] || { echo "  FAIL: bad payload [$t] rc=$r (want 8)"; exit 1; }; done
+for t in "0x63E A1 82 08 00 34 00 14 00" "0x63E 12 82 08 00 34 00 14 00" "0x63E 11 82 E8 03 34 00 14 00" "0x63E 10 82 08 00 34 00 14 00"; do
+  NDG_CANALL=/nonexistent NDG_CANJSON=/nonexistent "$OUT/CANService" --dry-run send $t >/dev/null 2>&1 && r=0 || r=$?
+  [ $r = 8 ] || { echo "  FAIL: bad 0x63E [$t] rc=$r (want 8)"; exit 1; }; done
+echo "  PASS: 0x63E km form only as [tenth<<4|1] 82 km(<=999) 34 00 14 00 (tenth 10, unit 2, 1000 km, metres with a tenth -> rc 8)"
 echo "  PASS: approved IDs with non-vendor payloads are refused (rc 8): AppSetup 0x227 setting frame, 3DH-style, bad maneuver, unused roundabout slot C2, U direction 18 on a plain turn, bar>100, the old 0x123 template with a 0 m lane point, 0x1E7 byte6, 0x558 low bits"
 strings -a "$OUT/CANService" | grep -q '40 03\|COND_START' && { echo "  FAIL: old 0x0C7 START payload text present"; exit 1; } || true
 # nav-follow (AA turn-by-turn while driving, the maintainer late; + Maps precond relay 0x227/0x558, night):
