@@ -88,7 +88,7 @@ cp_audio_up(){
   if shim_in_ap; then   # mounted at plug before AppProjection started (cpaac-premount.sh), or kept from an earlier start
     cp_runfiles; SHIM=1; echo "audio shim: already in AppProjection pid $(ap_pid) - enabled, no restart" >>"$L"; return 0; fi
   _s=$( { fw_bound && cat "$CPFW/libCarPlayAppFramework.real.so" || cat "$FW"; } 2>/dev/null | sha256sum | cut -c1-64)
-  [ "$_s" = "$CPAAC_FW_SHA" ] || { echo "audio shim: SKIPPED (fail-closed): $FW sha256 ${_s:-missing} is not the framework the shim knows" >>"$L"; return 0; }
+  cpaac_fw_known "$_s" || { echo "audio shim: SKIPPED (fail-closed): $FW sha256 ${_s:-missing} is not the framework the shim knows" >>"$L"; return 0; }
   apple_on_usb && { echo "audio shim: SKIPPED - an Apple device is on USB (a restart would end wired CarPlay / iPod)" >>"$L"; return 0; }
   . "$NDG_MODS/android-auto/_aa_rearm.sh"
   _ap=$(ap_pid); AA_IN=0
@@ -192,12 +192,15 @@ for f in ndg_inject ndg_vbtd_bridge.so ndg_busybox; do
   cp "$BIN/$f" "$STG/$f.ndgnew" && mv -f "$STG/$f.ndgnew" "$STG/$f" || { mark "REFUSED: staging $f failed"; exit 8; }
 done
 chmod 755 "$STG/ndg_inject" "$STG/ndg_busybox"; chmod 644 "$STG/ndg_vbtd_bridge.so"
+# busybox picks its applet from its own name: "ndg_busybox udhcpd" fails ("applet not found"), so stage a copy named
+# busybox, as android-auto/wireless.sh does (Sportage fix).
+cp "$STG/ndg_busybox" "$STG/busybox" && chmod 755 "$STG/busybox" || { mark "REFUSED: staging busybox failed"; exit 8; }
 run 45 sh "$NDG_MODS/android-auto/bridge-ensure.sh" "$STG" "$L" "$PROJ_VBT_HASHES"
 grep -q "bridge: armed for Android Auto + CarPlay" "$L" || { mark "REFUSED: shared vbtd bridge did not validate and arm"; exit 9; }
 
 sec "CarPlay: claim shared SoftAP"
 # run returns the real rc now (it always returned 0, so a failed/killed acquire went unnoticed); then check the AP serves
-run 45 sh "$NDG_MODS/android-auto/projection-ap.sh" acquire carplay "$$" "$PROJ_SSID" "$PSK" "$PROJ_CH" "$STG/ndg_busybox" "$PROJ_HIDDEN" || {
+run 45 sh "$NDG_MODS/android-auto/projection-ap.sh" acquire carplay "$$" "$PROJ_SSID" "$PSK" "$PROJ_CH" "$STG/busybox" "$PROJ_HIDDEN" || {
   mark "REFUSED: shared projection AP could not be claimed"; exit 10; }
 AP_OWNED=1
 run 8 sh "$NDG_MODS/android-auto/projection-ap.sh" verify carplay "$$" || { mark "REFUSED: shared projection AP is not serving (see the verify line)"; exit 10; }
@@ -224,9 +227,13 @@ sec "CarPlay: launch iAP2 accessory worker"
   # with the shim /info says 950.7.1 (LIVI's receiver version); the bridge's CarPlayStartSession must agree
   if [ "$SHIM" = 1 ]; then echo "source_version=950.7.1"; else echo "source_version="; fi
   echo "listen=00000000-DECA-FADE-DECA-DEAFDECACAFF:iAP2,EC884348-CD41-40A2-9727-575D50BF1FD3:CarPlay"
+  # cold boot: the phone's Bluetooth reconnects before ListenSPP is registered and never opens iAP2 by itself, so the car
+  # opens it: 3 s after the phone's Bluetooth connects, and 20 s / 60 s after ListenSPP (each only if no session started)
+  echo "connect_after_bt=3"
+  echo "connect_early=20,60"
 } > "$CONF"
 chmod 600 "$CONF"
-"$CPBIN" run "$CONF" >>"$LOG" 2>&1 & CHILD=$!
+"$CPBIN" run "$CONF" >>"$LOG" 2>&1 & CHILD=$!; [ -f "$NDG_MODS/carplay/cp-marker.sh" ] && { setsid sh "$NDG_MODS/carplay/cp-marker.sh" "$CHILD" "$L" </dev/null >/dev/null 2>&1 & }   # Sportage fix: channel-open record + wlan0 link-local
 mark "CarPlay iAP2 worker running (pid $CHILD); advertising starts when vbtd accepts both SPP registrations"
 # CarPlay -> cluster (UNTESTED feature): the shared follower (aa-cluster-tbt/follow.sh = CANService nav-follow) reads the
 # record above; it only transmits while CP_CLUSTER_TBT=1 AND TRY_UNTESTED=1 (checked inside CANService on every frame).
@@ -251,6 +258,6 @@ while :; do
   mark "CarPlay worker exited rc=$rc - watchdog restart #$RESTARTS in 5 s"
   sleep 5
   [ -f "$STOP" ] && break
-  "$CPBIN" run "$CONF" >>"$LOG" 2>&1 & CHILD=$!
+  "$CPBIN" run "$CONF" >>"$LOG" 2>&1 & CHILD=$!; [ -f "$NDG_MODS/carplay/cp-marker.sh" ] && { setsid sh "$NDG_MODS/carplay/cp-marker.sh" "$CHILD" "$L" </dev/null >/dev/null 2>&1 & }   # Sportage fix: channel-open record + wlan0 link-local
 done
 exit 0

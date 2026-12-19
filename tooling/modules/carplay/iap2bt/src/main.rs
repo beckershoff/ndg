@@ -83,10 +83,20 @@ fn ap_on_air() -> Option<OnAir> {
     let c = CONF.get()?;
     // wpa_supplicant's own view first: this bcmdhd never prints a channel for an AP in `iw`
     // (run 4), and the AP is a wpa_supplicant mode=2 network - "mode=AP" + "wpa_state=COMPLETED"
-    let st = std::process::Command::new(tool("wpa_cli"))
-        .args(["-p", "/var/run/wpa_supplicant", "-i", &c.wifi_iface, "status"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    // the shared projection AP (projection-ap.sh) keeps its control socket in /run/ndg_projection_ap/ctrl; the stock
+    // client supplicant uses /var/run/wpa_supplicant. Without the first, the car-side ConnectSPP after a Bluetooth
+    // reconnect stayed "deferred: waiting for Wi-Fi AP" for the whole session (Sportage NQ5 260319).
+    let st = ["/run/ndg_projection_ap/ctrl", "/var/run/wpa_supplicant"]
+        .iter()
+        .filter(|d| std::path::Path::new(&format!("{d}/{}", c.wifi_iface)).exists())
+        .find_map(|d| {
+            std::process::Command::new(tool("wpa_cli"))
+                .args(["-p", d, "-i", &c.wifi_iface, "status"])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .filter(|s| s.contains("wpa_state="))
+        })
         .unwrap_or_default();
     let kv = |k: &str| st.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=').map(str::to_string));
     if kv("mode").as_deref() == Some("AP") && kv("wpa_state").as_deref() == Some("COMPLETED") {

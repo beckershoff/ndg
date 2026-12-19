@@ -14,7 +14,7 @@ _p=$(ap_pid)
 [ -n "$_p" ] && { echo "audio shim premount: AppProjection already running (pid $_p, uptime $(up)) - the CarPlay worker restarts it once" >>"$L"; exit 0; }
 fw_bound && { echo "audio shim premount: $FW already bound (an earlier plug in this boot)" >>"$L"; exit 0; }
 _s=$(sha256sum "$FW" 2>/dev/null | cut -c1-64)
-[ "$_s" = "$CPAAC_FW_SHA" ] || { echo "audio shim premount: SKIPPED (fail-closed): $FW sha256 ${_s:-missing} is not the framework the shim knows" >>"$L"; exit 0; }
+cpaac_fw_known "$_s" || { echo "audio shim premount: SKIPPED (fail-closed): $FW sha256 ${_s:-missing} is not the framework the shim knows" >>"$L"; exit 0; }
 mkdir -p /run/iap2bt
 if cp_stage_bind; then
   _p=$(ap_pid)
