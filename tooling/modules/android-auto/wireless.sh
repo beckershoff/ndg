@@ -64,10 +64,17 @@ linkmon(){
       echo "  sta $_m: $(wl -i "$W0" sta_info "$_m" 2>/dev/null | grep -iE 'rssi|rate of last|failures|retr|tx pkts|rx data pkts|idle|in network' | tr -s ' \t' ' ' | tr '\n' ';')"; done; } >> "$OUT/wifi_link.log" 2>&1
   if [ -n "${_lc:-}" ] && [ "$_c" != "$_lc" ]; then
     mark "AA session change: tcp ${_lc} -> $_c (up=$_up) - see wifi_link.log / dlt_aa_drop.txt"
-    ( PAT='AndroidAuto|AAP|ByeBye|[Tt]ime ?out|[Pp]ing|[Dd]isconnect|Unmounted|Disabled|onCBAAP|TcpServer|socket|EPIPE|ECONNRESET'
-      { echo "### session change $(ts) up=$_up tcp ${_lc} -> $_c"
-        for f in $(ls -t /log_data/dltlog/* 2>/dev/null | head -n 2); do echo "== $f"
-          if command -v dlt-convert >/dev/null 2>&1; then dlt-convert -a "$f" 2>/dev/null | grep -E "$PAT" | tail -n 120
+    # The TRIGGER lies BEFORE the detection: this monitor runs every 10 s and the car's audio leaves AA ~2 s before the
+    # session is marked down (20261218-233210). The DLT offline traces rotate every few seconds, and `ls -t | head -2`
+    # used to return dlt_last_log as the 2nd entry, so only the file that starts AT the drop was read. Now: the newest 8
+    # offline traces, oldest first, only lines from the last 30 s (by the DLT wall-clock field = the HU clock `date` uses).
+    ( PAT='PRJA|AndroidAuto|AAP|ByeBye|[Tt]ime ?out|[Pp]ing|RTT|[Dd]isconnect|Unmounted|Disabled|onCBAAP|TcpServer|socket|EPIPE|ECONNRESET|SPP|AudioMainCH|vbtd'
+      _now=$(date +%H:%M:%S 2>/dev/null)
+      { echo "### session change $(ts) up=$_up tcp ${_lc} -> $_c (DLT lines from the 30 s before this mark)"
+        for f in $(ls -t /log_data/dltlog/dlt_offlinetrace.* 2>/dev/null | head -n 8 | sed '1!G;h;$!d'); do echo "== $f"
+          if command -v dlt-convert >/dev/null 2>&1; then dlt-convert -a "$f" 2>/dev/null | grep -E "$PAT" |
+            awk -v now="$_now" 'BEGIN{split(now,n,":"); N=n[1]*3600+n[2]*60+n[3]}
+              { split($3,t,":"); s=t[1]*3600+t[2]*60+int(t[3]); d=N-s; if(d<-43200)d+=86400; if(now==""||(d>=-5&&d<=30))print }' | tail -n 400
           else strings "$f" 2>/dev/null | grep -E "$PAT" | tail -n 120; fi; done; } >> "$OUT/dlt_aa_drop.txt" 2>&1
       cp "$NLOG" "$OUT/native.log" 2>/dev/null; sync ) </dev/null >/dev/null 2>&1 &
   fi
@@ -88,8 +95,17 @@ IP=10.10.0.1; W0=wlan0
 LOCKP=/tmp/.ndg_aa76.pid
 if [ "${NDG_REVERT:-0}" != 1 ]; then
   _op=$(cat "$LOCKP" 2>/dev/null)
-  if [ -n "$_op" ] && [ "$_op" != $$ ] && tr '\0' ' ' < "/proc/$_op/cmdline" 2>/dev/null | grep -q "android-auto/wireless.sh"; then
-    echo "wireless AA is already running (pid $_op) - not starting a second copy. Stop it first (81)."; exit 0; fi
+  _alive(){ [ -n "$_op" ] && [ "$_op" != $$ ] && tr '\0' ' ' < "/proc/$_op/cmdline" 2>/dev/null | grep -q "android-auto/wireless.sh"; }
+  # A Stop (81, e.g. from the AppProjection restart after an AA_DPI change) only sets the stop flag; the old hold loop
+  # sees it within 10 s and its teardown (BT, connman, systemd calls with 6 s timeouts) takes up to ~30 s more. On-car
+  # 20261219-002502 the re-arm started us 25 s after the Stop, we found the old copy still alive and quit silently
+  # (this message went to stdout = /dev/null), so wireless AA stayed off. While the old copy is ending: wait for it.
+  if _alive && [ -f /tmp/.ndg_aa_stop ]; then
+    echo "previous wireless AA (pid $_op) is still shutting down - waiting up to 60 s" >>"$L"
+    _w=0; while _alive && [ $_w -lt 60 ]; do sleep 1; _w=$((_w+1)); done
+    _alive && echo "  still running after ${_w}s" >>"$L" || echo "  it ended after ${_w}s - starting" >>"$L"; fi
+  if _alive; then
+    echo "wireless AA is already running (pid $_op) - not starting a second copy. Stop it first (81)." | tee -a "$L"; exit 0; fi
   echo $$ > "$LOCKP"
 fi
 STOPF=/tmp/.ndg_aa_stop; [ "${NDG_REVERT:-0}" = 1 ] || rm -f "$STOPF"   # android-auto/wireless-stop.sh creates it -> clean teardown
