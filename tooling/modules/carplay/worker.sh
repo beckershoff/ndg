@@ -227,6 +227,10 @@ sec "CarPlay: launch iAP2 accessory worker"
   # with the shim /info says 950.7.1 (LIVI's receiver version); the bridge's CarPlayStartSession must agree
   if [ "$SHIM" = 1 ]; then echo "source_version=950.7.1"; else echo "source_version="; fi
   echo "listen=00000000-DECA-FADE-DECA-DEAFDECACAFF:iAP2,EC884348-CD41-40A2-9727-575D50BF1FD3:CarPlay"
+  # cold boot: the phone's Bluetooth reconnects before ListenSPP is registered and never opens iAP2 by itself, so the car
+  # opens it: 3 s after the phone's Bluetooth connects, and 20 s / 60 s after ListenSPP (each only if no session started)
+  echo "connect_after_bt=3"
+  echo "connect_early=20,60"
 } > "$CONF"
 chmod 600 "$CONF"
 "$CPBIN" run "$CONF" >>"$LOG" 2>&1 & CHILD=$!; [ -f "$NDG_MODS/carplay/cp-marker.sh" ] && { setsid sh "$NDG_MODS/carplay/cp-marker.sh" "$CHILD" "$L" </dev/null >/dev/null 2>&1 & }   # Sportage fix: channel-open record + wlan0 link-local

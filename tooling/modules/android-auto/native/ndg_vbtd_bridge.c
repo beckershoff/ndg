@@ -64,6 +64,9 @@ static const uint8_t RECV_ORIG[] = { 0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x81,0xe
 static const char AAUUID[] = "4de17a00-52cb-11e6-bdf4-0800200c9a66";
 /* Wireless iAP2 control UUID used by the CarPlay reference's ListenSPP registration. */
 static const char IAP2UUID[] = "00000000-deca-fade-deca-deafdecacaff";
+/* iap2bt's car-side ConnectSPP opens the iAP2 client UUID (...CAFE), not the listen UUID (...CAFF): without it the
+   bridge ignored every car-initiated CarPlay link (Sportage NQ5 260319 cold boot: "no iAP2 marker from the peer") */
+static const char IAP2CLIUUID[] = "00000000-deca-fade-deca-deafdecacafe";
 
 static FILE *LOG; static pthread_mutex_t LK = PTHREAD_MUTEX_INITIALIZER;
 static void lg(const char *fmt, ...) {
@@ -88,7 +91,7 @@ static int str_read(uintptr_t sa, char *out, size_t cap) {
 static int service_kind(const char *s) {
     char low[160]; size_t i; for (i = 0; s[i] && i < sizeof low - 1; i++) low[i] = tolower((unsigned char)s[i]); low[i] = 0;
     if (strstr(low, AAUUID) != NULL) return 1;
-    if (strstr(low, IAP2UUID) != NULL) return 2;
+    if (strstr(low, IAP2UUID) != NULL || strstr(low, IAP2CLIUUID) != NULL) return 2;
     return 0;
 }
 
