@@ -547,6 +547,32 @@ done
 rm -f "$SNAP"
 echo "-- AP stations --" >>"$L"; T 4 iw dev "$W0" station dump 2>/dev/null | grep -iE '^Station|signal:' | ndg_scrub >>"$L"
 ndg_scrub_cp "$NLOG" "$OUT/native.log"; ndg_scrub_cp "$VLOG" "$OUT/vbtd.log"   # PRIVACY: phone MACs hashed
+# ---- Wi-Fi link telemetry while a session is held (AA_WIFI_TELEM=1, the default): tells a weak or failing link from an
+# Android Auto fault when a session drops. Every 10 s one sample (iw station dump of the first station, one ping to the
+# phone, /proc/net/wireless) goes into a RAM ring of the last 10 min; every 60 s its newest line goes to the stick
+# (aa_wifi.log); when the session ends, the whole ring and the driver's last Wi-Fi kernel lines follow. Numbers only: the
+# station's MAC and the phone's address are never written (the kernel lines go through ndg_scrub).
+WT=$(sv AA_WIFI_TELEM); WT=${AA_WIFI_TELEM:-${WT:-1}}
+WRING=/tmp/.ndg_aa_wifi.ring
+wifi_sample(){
+  _pip=$(awk -v w="$W0" '$6 == w && $3 != "0x0" && $1 ~ /^10[.]10[.]0[.]/ { print $1; exit }' /proc/net/arp 2>/dev/null)
+  _pm=-; if [ -n "$_pip" ] && command -v ping >/dev/null 2>&1; then
+    _pm=$(T 3 ping -c 1 -W 1 "$_pip" 2>/dev/null | sed -n 's/.*time[=<]\([0-9.]*\).*/\1/p' | head -n 1); _pm=${_pm:-loss}; fi
+  _lq=$(awk -v w="$W0:" '$1 == w { print ($3 + 0) "/" ($4 + 0); exit }' /proc/net/wireless 2>/dev/null)
+  T 4 iw dev "$W0" station dump 2>/dev/null | awk -v up="$(cut -d' ' -f1 /proc/uptime 2>/dev/null)" -v pm="$_pm" -v lq="${_lq:--}" '
+    function d(x) { return x == "" ? "-" : x }
+    /^Station/ { n++ } n > 1 { next }   # values of the first station only (max_num_sta=2: the second is rare)
+    /signal:/ { sg = $2 } /tx bitrate:/ { tb = $3 } /rx bitrate:/ { rb = $3 } /tx failed:/ { tf = $3 }
+    /tx retries:/ { tr = $3 } /inactive time:/ { ia = $3 }
+    END { printf "up=%s sta=%d ping_ms=%s signal_dbm=%s tx_mbit=%s rx_mbit=%s tx_failed=%s tx_retries=%s inactive_ms=%s lq/level=%s\n",
+      up, n, pm, d(sg), d(tb), d(rb), d(tf), d(tr), d(ia), lq }'; }
+wifi_ring(){ { tail -n 59 "$WRING" 2>/dev/null; wifi_sample; } > "$WRING.n" 2>/dev/null && mv -f "$WRING.n" "$WRING"; }
+wifi_end(){   # $1 = why the hold ended
+  wifi_ring; { echo "# session end ($1) at up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null): the last 10 min, every 10 s"; cat "$WRING" 2>/dev/null
+    echo "# kernel Wi-Fi lines (last 40)"
+    dmesg 2>/dev/null | grep -iE 'dhd|wlan|cfg80211|deauth|disassoc|beacon|roam|txfail|WLC_E' | tail -n 40 | ndg_scrub
+    echo; } >> "$OUT/aa_wifi.log" 2>/dev/null; rm -f "$WRING"; }
+
 case "$got" in
   *PHONE_TCP_CONNECTED*)
     mark "VERDICT: PHONE CONNECTED over Wi-Fi to the native AA server - holding for ${PJ_HOLD}s (unplug = stop)"
@@ -563,14 +589,17 @@ case "$got" in
     # <<< mod:aa-cluster-tbt
     ( read -r _me _x < /proc/self/stat; echo "$_me" > "$LOCKP"   # the hold process now owns the one-instance lock
       echo "$_me" > /run/ndg_projection_ap/owners/aa 2>/dev/null
+      [ "$WT" = 1 ] && { rm -f "$WRING"; echo "# session start at up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) [$(ts)]: one sample per 60 s here, every 10 s at the end" >> "$OUT/aa_wifi.log" 2>/dev/null; }
       # 2 s steps (was 10): Stop / restart answer within ~2 s. Also ends when AppProjection is gone (restart-projection,
       # a crash): the helper and the phone session died with it, and a hold kept alive after that showed "connected".
       s=0; while [ $s -lt "$PJ_HOLD" ]; do sleep 2; s=$((s+2)) # : no longer ends on unplug (Stop / reboot do)
         [ -d "/proc/$P" ] || break
         [ $((s % 10)) = 0 ] || { [ -f "$STOPF" ] && break; continue; }
         sh "$NDG_MODS/android-auto/projection-ap.sh" guard 2>&1 | grep "^guard: re" >>"$L"   # every 10 s while held (Oldcustard 0540683)
+        [ "$WT" = 1 ] && { wifi_ring; [ $((s % 60)) = 0 ] && tail -n 1 "$WRING" >> "$OUT/aa_wifi.log" 2>/dev/null; }
         _na=$(grep -c "NOTICE_ANSWERED" "$NLOG" 2>/dev/null); [ "${_na:-0}" -gt "${_nb:-0}" ] && { _nb=$_na; sleep 2; probe "76-notice-answered#$_na"; ndg_scrub_cp "$NLOG" "$OUT/native.log"; dltgrab "notice answered"; }
         newlines | grep -q "bridge: closed\|ending native session" && break; [ -f "$STOPF" ] && break; done
+      [ "$WT" = 1 ] && wifi_end "after ${s}s"   # before teardown: the AP and the station are still there
       teardown "hold ended after ${s}s"; mark "session ended" ) >/dev/null 2>&1 </dev/null &
     # before this short-lived process exits (and its AP owner record goes stale), wait for the hold
     # process to take over owners/aa so a concurrent CarPlay acquire/release never GCs the AA reference

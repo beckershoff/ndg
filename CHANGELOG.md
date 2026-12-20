@@ -26,6 +26,15 @@ hub's Info page and in `session.log`: the tag, plus the commits since it and the
 - **3D-High parked check** for the CAN TX test page: all four wheel speeds under 5 km/h (E-GMP has none of the Inster's
   can1 speed / brake frames, and no brake bit was found).
 
+#### New (diagnostics)
+
+- **Wi-Fi link log for Android Auto drops** (`aa_wifi.log`, on by default, `AA_WIFI_TELEM=0` switches it off): while a
+  wireless session is up, the hotspot link is sampled every 10 s in RAM (signal, bitrates, failed / retried sends, time
+  since the phone last sent, ping to the phone); the stick gets one line a minute and, when the session ends, the last
+  10 minutes plus the Wi-Fi driver's last kernel lines. It tells a weak link from an Android Auto fault. Idea from
+  Fidel10's ioniq5-gen5w-car-tweaks watchdog; here nothing is written to the stick more than once a minute, and no
+  addresses are logged.
+
 #### Changed
 
 - **3D-High preconditioning** (Maps relay and the Preconditioning page) runs with TRY_UNTESTED=1 alone: the translated

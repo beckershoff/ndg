@@ -49,6 +49,11 @@ reconnect AA did not come to the front.
   `76-notice-answered#N`, `76-before-teardown(…)` (+ `plug` if payload.sh calls it first). md5/mtime change = the store was written.
 - native.log: `aastate:` (flag via AppProjection's own `pclKeyReadData`), `aawatch:` state changes incl. `NOTICE_SHOWN` /
   `NOTICE_ANSWERED … stored flag now …`, `AA_IDENTITY wpp WifiVersionResponse field N = "…"`; log.txt: `AA_IDENTITY bt=…`.
+- `aa_wifi.log` (AA_WIFI_TELEM=1, default): the hotspot link while a session is held. Every 10 s a sample goes into RAM
+  (`up= sta= ping_ms= signal_dbm= tx_mbit= rx_mbit= tx_failed= tx_retries= inactive_ms= lq/level=`; the first station of
+  `iw station dump`, one ping to the phone, `/proc/net/wireless`); one line per minute is written here, and when the session
+  ends the last 10 min (60 samples) plus the driver's last 40 Wi-Fi kernel lines (scrubbed). No MAC or IP is written. A
+  drop with falling signal / rising tx_failed / ping loss = the link; a drop with a clean link = the AA side.
 - `dlt_aa_notice.txt`: the car's DLT lines (dlt-convert -a, timestamps) for resets, notice, video focus, device name —
   appended at phone-connected+20 s, when the notice is answered, and at teardown.
 
