@@ -51,7 +51,7 @@ cp_log_sync(){
     grep '^\[' "$CPAACLOG" 2>/dev/null | tail -n 3000 > /run/iap2bt/cpaac.lines 2>/dev/null
     ndg_scrub_cp /run/iap2bt/cpaac.lines "$OUT/cpaac.log"; rm -f /run/iap2bt/cpaac.lines
   fi
-  sync 2>/dev/null
+  ndg_sync_bg   # never a blocking sync (it held the worker 20-35 s on a busy boot)
 }
 cleanup(){
   [ "$FINISHED" = 1 ] && return

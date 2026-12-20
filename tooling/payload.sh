@@ -120,10 +120,18 @@ echo "$OUT" > /tmp/.ndg_session_dir
 echo "$TS" > /tmp/.ndg_session_ts
 # TIMELINE: "@ <uptime s> <label>" lines (tooling/analysis/payload_timeline.py turns them into a table)
 stamp(){ echo "@ $(cut -d' ' -f1 /proc/uptime 2>/dev/null) $*" >>"$L"; }
+# one background sync at a time, shared with the modules (copy of modules/_common.sh's ndg_sync_bg: change both).
+# /tmp/.ndg_sync.pid = "PID STARTTIME", so a reused pid never passes for a sync still running.
+ndg_pst(){ cut -d' ' -f22 "/proc/$1/stat" 2>/dev/null; }
+ndg_sync_bg(){ _sp=; _ss=; { read -r _sp _ss < /tmp/.ndg_sync.pid; } 2>/dev/null
+  [ -n "$_sp" ] && [ -n "$_ss" ] && [ "$(ndg_pst "$_sp")" = "$_ss" ] && return 0
+  ( sync ) </dev/null >/dev/null 2>&1 & _sp=$!; echo "$_sp $(ndg_pst "$_sp")" > /tmp/.ndg_sync.pid 2>/dev/null; }
 if [ "${NDG_RT:-0}" = 1 ]; then stamp "payload continues from RAM ($CODE)"
 else
 stamp "payload start (launcher: ${NDG_LAUNCHER:-sinon?})"   # SCOURGE/usb2root set NDG_LAUNCHER; SINON does not (full detection later, line ~332)
-( while :; do sleep 5; sync 2>/dev/null; done ) & SYNCPID=$!   # flush USB every 5s so a pulled stick loses <=5s of output
+# flush USB every 5 s so a pulled stick loses <=5 s of output. Through ndg_sync_bg (below), so this loop, sec() and the
+# modules share ONE sync at a time: a sync that takes 20-35 s on a busy boot no longer piles up copies of itself.
+( while :; do sleep 5; ndg_sync_bg; done ) & SYNCPID=$!
 # a new plug: the stick is back (logging on again); where modules find the stick and how to tell it is still there
 rm -f /tmp/.ndg_nousb; echo "$HERE" > /tmp/.ndg_stick_dir; echo "$STICK_MNT" > /tmp/.ndg_stick_mnt
 fi
@@ -131,9 +139,9 @@ fi
 # blocking command (e.g. dbus-send --print-reply to a non-answering dest) stalls the whole payload. Shell watchdog instead.
 if command -v timeout >/dev/null 2>&1; then T(){ _t=$1; shift; timeout "$_t" "$@"; }
 else T(){ _t=$1; shift; "$@" & _tp=$!; ( sleep "$_t"; kill -9 "$_tp" 2>/dev/null ) >/dev/null 2>&1 & _tw=$!; wait "$_tp" 2>/dev/null; _tr=$?; { kill "$_tw"; wait "$_tw"; } >/dev/null 2>&1; return "$_tr"; }; fi   # reap the killed watchdog under a redirect: no "Terminated (sleep ...; kill -9 ...)" job notice in the logs
-sec(){ echo "" >>"$L"; echo "===== $1  [$(ts) up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)] =====" >>"$L"; [ "${2:-}" = nosync ] || sync 2>/dev/null; }   # sync = flush USB each section so an unplug can't truncate the log/outputs
-# (nosync: a deadline section. sync flushes EVERY filesystem; at boot it blocked ~17 s before the hub bind on-car. The
-# 5 s sync loop above still bounds what an unplug can lose.)
+sec(){ echo "" >>"$L"; echo "===== $1  [$(ts) up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)] =====" >>"$L"; [ "${2:-}" = nosync ] || ndg_sync_bg; }   # flush USB each section so an unplug can't truncate the log/outputs
+# (in the background: sync flushes EVERY filesystem; at boot it blocked ~17 s before the hub bind on-car. nosync: a
+# deadline section, not even a background one. The 5 s sync loop above still bounds what an unplug can lose.)
 run(){ _t=$1; shift; echo "+ $*" >>"$L"; T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo "  rc=$_rr [$(ts)]" >>"$L"; return "$_rr"; }   # returns the command's rc (was always 0: `run ... || STOP` never fired)
 
 # ---- BUILD IDENTITY (ndg-build.conf, written by tooling/builds/ndgbuild.py; parsed, never executed) ----

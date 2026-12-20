@@ -31,8 +31,12 @@ else T(){ _t=$1; shift; "$@" & _tp=$!; ( sleep "$_t"; kill -9 "$_tp" 2>/dev/null
 # flush the logs to the stick WITHOUT waiting: `sync` flushes every filesystem, and on a busy boot (or while the stick is
 # being written) it blocked 20-35 s per call - wireless AA sat in it after its S3/S5/S6 headers. One background sync at a
 # time (coalesced across modules); the kernel writes the rest back on its own within ~30 s anyway.
-ndg_sync_bg(){ _sp=$(cat /tmp/.ndg_sync.pid 2>/dev/null); [ -n "$_sp" ] && [ -d "/proc/$_sp" ] && return 0
-  ( sync ) </dev/null >/dev/null 2>&1 & echo $! > /tmp/.ndg_sync.pid 2>/dev/null; }
+# /tmp/.ndg_sync.pid holds "PID STARTTIME": a pid alone could be reused by a long-lived process, and then no sync would
+# run again this boot. payload.sh keeps a copy of this function (it does not source this file): change both.
+ndg_pst(){ cut -d' ' -f22 "/proc/$1/stat" 2>/dev/null; }   # a process's start time (clock ticks since boot)
+ndg_sync_bg(){ _sp=; _ss=; { read -r _sp _ss < /tmp/.ndg_sync.pid; } 2>/dev/null
+  [ -n "$_sp" ] && [ -n "$_ss" ] && [ "$(ndg_pst "$_sp")" = "$_ss" ] && return 0
+  ( sync ) </dev/null >/dev/null 2>&1 & _sp=$!; echo "$_sp $(ndg_pst "$_sp")" > /tmp/.ndg_sync.pid 2>/dev/null; }
 sec(){ echo "===== $* [$(ts)] =====" >>"$L"; ndg_sync_bg; }
 # the shared-AP command line carries the hotspot key (acquire OWNER PID SSID KEY ...): logged as <secret>
 run(){ _t=$1; shift; case "$*" in *"projection-ap.sh acquire "*) echo "+ $*" | sed 's/\(projection-ap[.]sh acquire [^ ]* [^ ]* [^ ]* \)[^ ]*/\1<secret>/' >>"$L";; *) echo "+ $*" >>"$L";; esac

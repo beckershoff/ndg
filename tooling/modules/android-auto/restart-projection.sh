@@ -11,7 +11,7 @@
 LOGF=/log_data/AppLauncher.log
 APP=AppProjection
 ifc=com.lge.avn.applauncher.request
-fin(){ sync; exit "$1"; }
+fin(){ ndg_sync_bg; exit "$1"; }   # never a blocking sync: the CarPlay worker waits for this script (a sync held it 20-35 s)
 
 sec "S0 checks"
 P=$(pidof $APP 2>/dev/null | cut -d' ' -f1)

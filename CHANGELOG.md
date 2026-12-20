@@ -38,6 +38,14 @@ hub's Info page and in `session.log`: the tag, plus the commits since it and the
   `sync`, which on a busy boot (or while the stick was being written) blocked until the whole stick was flushed. A cold
   boot sat in it twice before ListenSPP; re-arming after a projection restart, three times. The flush now runs in the
   background (one at a time), and so do the 10 s log copies of the cluster turn-by-turn and EV model watchers.
+  The same now holds for the CarPlay worker (it waited on the projection restart's final `sync`), the payload's own
+  section headers and its 5 s flush loop, which share that one background flush with the modules. A reused process id
+  no longer passes for a flush still running (that would have stopped flushing for the rest of the boot).
+- **Hotspot DHCP server restarted in a loop:** the AP guard (every 6-10 s during wireless AA) could run while CarPlay
+  rebuilt the shared hotspot and start a second DHCP server. If the pid file then named the one that exited, every later
+  guard restarted it in vain and the AP check reported no DHCP server while the other one was serving. The guard now
+  skips a round while the hotspot is being set up or stopped, adopts a DHCP server that is already running, and the
+  DHCP checks match the process's command line, not just a pid.
 - **Privacy:** the phone's serial number (the WifiVersionResponse string Android Auto sends over Bluetooth) and the
   projection hotspot's key (on the shared-AP command line and in the WifiInfoResponse dump) were written to the logs
   even with LOG_RAW=0. The serial is now hashed (sn#…) and the key is shown as <secret> in every mode.

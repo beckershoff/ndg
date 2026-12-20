@@ -32,6 +32,14 @@ lock(){
   echo $$ > "$LOCK/pid"
   trap 'rm -rf "$LOCK"' EXIT; trap 'exit 1' HUP INT TERM
 }
+# one try, no waiting (guard): rc 1 while an acquire/release holds the lock. A stale lock (holder gone) is taken over.
+try_lock(){
+  # no pid yet = the holder is between its mkdir and writing it: busy, not stale (lock() takes such a lock over itself)
+  mkdir "$LOCK" 2>/dev/null || { p=$(cat "$LOCK/pid" 2>/dev/null); { [ -z "$p" ] || [ -d "/proc/$p" ]; } && return 1
+    rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || return 1; }
+  echo $$ > "$LOCK/pid"
+  trap 'rm -rf "$LOCK"' EXIT; trap 'exit 1' HUP INT TERM
+}
 live_owners(){
   mkdir -p "$ROOT/owners"
   for f in "$ROOT"/owners/*; do
@@ -45,7 +53,12 @@ live_owners(){
 ap_same(){ [ "$(cat "$ROOT/ssid" 2>/dev/null)" = "$1" ] && [ "$(cat "$ROOT/channel" 2>/dev/null)" = "$2" ] && [ "$(cat "$ROOT/psk" 2>/dev/null)" = "$3" ]; }
 # both daemons of the running AP alive (udhcpd too: without it the phone stalls at "Obtaining IP address")
 ap_alive(){ p=$(cat "$ROOT/wpa.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
-  p=$(cat "$ROOT/udhcpd.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+  udhcpd_ok; }
+# our udhcpd: the pid in udhcpd.pid is alive AND is a udhcpd serving our config (kill -0 alone passes for a reused pid)
+is_our_udhcpd(){ [ -n "$1" ] && case "$(tr '\000' ' ' 2>/dev/null <"/proc/$1/cmdline")" in *"udhcpd -f $ROOT/udhcpd.conf"*) true;; *) false;; esac; }
+udhcpd_ok(){ is_our_udhcpd "$(cat "$ROOT/udhcpd.pid" 2>/dev/null)"; }
+# every udhcpd running on our config, whatever the pid file says (busybox applet, the stick's busybox, a system udhcpd)
+udhcpd_pids(){ { pids_of busybox "udhcpd -f $ROOT/udhcpd.conf"; pids_of ndg_busybox "udhcpd -f $ROOT/udhcpd.conf"; pids_of udhcpd "$ROOT/udhcpd.conf"; } | sort -u; }
 ap_up(){ ap_same "$@" && ap_alive; }
 ap_down(){
   # $1 = quick: the AP is rebuilt right after (acquire) -> skip handing wlan0 back to connman/supplicantmanager, which
@@ -159,18 +172,26 @@ case "$1" in
     echo "AP acquired by $owner (pid $opid) in $(el)s";;
   guard)   # cheap re-check while the AP is up: home client stopped again, our address still on wlan0
     [ -f "$ROOT/wpa.pid" ] || { echo "guard: no shared AP up"; exit 0; }
-    client_guard
+    client_guard   # only a systemd unit, not the AP's files: outside the lock, so its up-to-13 s never delays an acquire
+    # Never while an acquire/release runs: mid-rebuild udhcpd.conf can exist before udhcpd.pid, and a guard there
+    # started a second udhcpd. One of the two exits ("Address in use"); if the pid file named the dead one, every later
+    # guard "restarted" a udhcpd that failed again, and verify said udhcpd-not-running while the orphan served.
+    try_lock || { echo "guard: AP busy (acquire/release running) - skipped this round"; exit 0; }
+    [ -f "$ROOT/wpa.pid" ] || { echo "guard: no shared AP up"; exit 0; }   # released while we looked
     ip -4 addr show "$WLAN" 2>/dev/null | grep -q "inet $IP/" || { ip addr add "$IP/24" dev "$WLAN" 2>/dev/null; echo "guard: re-added $IP on $WLAN (another client flushed it)"; }
     # a dead udhcpd = the phone can join but gets no address (Oldcustard 0540683)
-    if [ -f "$ROOT/udhcpd.conf" ] && ! kill -0 "$(cat "$ROOT/udhcpd.pid" 2>/dev/null)" 2>/dev/null; then
-      bb=$(cat "$ROOT/udhcpd.bb" 2>/dev/null); dhcp_up && echo "guard: restarted udhcpd (it had exited: $(tail -n 2 "$ROOT/dhcp.log" 2>/dev/null | tr '\n' ' '))"; fi
+    if [ -f "$ROOT/udhcpd.conf" ] && ! udhcpd_ok; then
+      _o=$(udhcpd_pids | sed -n 1p)
+      if [ -n "$_o" ]; then echo "$_o" > "$ROOT/udhcpd.pid"; echo "guard: re-adopted the running udhcpd (pid $_o; the pid file was stale)"
+      else bb=$(cat "$ROOT/udhcpd.bb" 2>/dev/null); dhcp_up && echo "guard: restarted udhcpd (it had exited: $(tail -n 2 "$ROOT/dhcp.log" 2>/dev/null | tr '\n' ' '))"; fi
+    fi
     exit 0;;
   verify)
     [ "$#" -ge 2 ] || usage; owner=$2; opid=${3:-}
     case "$owner" in aa|carplay) ;; *) usage;; esac
     bad=""
     p=$(cat "$ROOT/wpa.pid" 2>/dev/null); { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || bad="$bad wpa_supplicant-not-running"
-    p=$(cat "$ROOT/udhcpd.pid" 2>/dev/null); { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || bad="$bad udhcpd-not-running"
+    udhcpd_ok || bad="$bad udhcpd-not-running"
     grep -q AP-ENABLED "$ROOT/wpa.log" 2>/dev/null || bad="$bad no-AP-ENABLED"
     # the last AP state change in the log must be ENABLED (an AP-DISABLED after it = the AP went away)
     [ "$(grep -o 'AP-ENABLED\|AP-DISABLED' "$ROOT/wpa.log" 2>/dev/null | tail -n 1)" = AP-DISABLED ] && bad="$bad AP-DISABLED-after-enable"

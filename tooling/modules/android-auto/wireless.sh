@@ -556,7 +556,7 @@ case "$got" in
     _bt=$(sed -n "s/.*in_use opened=1 bd=\([0-9a-f:]*\).*<- AA.*/\1/p" "$VLOG" 2>/dev/null | tail -n 1)
     echo "### AA_IDENTITY bt=$(ndg_hash "${_bt:-?}" mac) $(grep 'AA_IDENTITY wpp' "$NLOG" 2>/dev/null | tail -n 1 | sed 's/.*AA_IDENTITY wpp //' | ndg_scrub) ap=$PJ_SSID/$(ndg_hash "$BSSID" mac) (fixed SSID, per-stick PSK, BSSID = wlan0 MAC, hidden=$APH)" >>"$L"   # log only: the status line keeps "PHONE CONNECTED"
     ( sleep 20; send "$CMD" aastate; sleep 2; grep -E "aawatch|autoopen|aastate|AA_IDENTITY" "$NLOG" 2>/dev/null | tail -n 14 | ndg_scrub >>"$L"; ndg_scrub_cp "$NLOG" "$OUT/native.log"
-      probe "76-phone-connected+20s"; dltgrab "phone connected +20s"; sync ) </dev/null >/dev/null 2>&1 &
+      probe "76-phone-connected+20s"; dltgrab "phone connected +20s"; ndg_sync_bg ) </dev/null >/dev/null 2>&1 &
     # >>> mod:aa-cluster-tbt
     # AA turn-by-turn -> cluster: (re)start the follower if the setting is on and it is not running (81 stops it)
     grep -q '^AA_CLUSTER_TBT=1' /tmp/.ndg_settings.conf 2>/dev/null && [ -f "$NDG_MODS/aa-cluster-tbt/follow.sh" ] && sh "$NDG_MODS/aa-cluster-tbt/follow.sh" start >>"$L" 2>&1
